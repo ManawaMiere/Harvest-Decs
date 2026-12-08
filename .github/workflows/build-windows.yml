@@ -29,7 +29,7 @@ jobs:
         run: npm ci
 
       - name: Build Windows installer + portable exe
-        run: npx electron-builder --win nsis portable --x64
+        run: npx electron-builder --win nsis portable --x64 --publish never
         env:
           # electron-builder tries to auto-publish to GitHub Releases
           # unless told not to -- this keeps the build purely local to
