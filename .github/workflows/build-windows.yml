@@ -1,0 +1,46 @@
+name: Build Windows installer
+
+# Builds the real Windows NSIS installer + portable .exe on an actual
+# Windows machine (GitHub's windows-latest runner) -- no Wine involved,
+# so none of the Wine/sandbox crashes hit when this was built from a
+# Linux dev container apply here.
+#
+# Runs automatically on every push to main, and can also be triggered
+# manually from the Actions tab (Run workflow button) without needing a
+# push.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows installer + portable exe
+        run: npx electron-builder --win nsis portable --x64
+        env:
+          # electron-builder tries to auto-publish to GitHub Releases
+          # unless told not to -- this keeps the build purely local to
+          # the workflow's own artifact upload below.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: |
+            dist/*.exe
+            dist/*.exe.blockmap
+          if-no-files-found: error

@@ -1,0 +1,52 @@
+{
+  "name": "manawa-honey-harvest-decs",
+  "version": "1.0.0",
+  "description": "Manawa Honey Harvest Decs — Harvest, Extraction, and Weight tracking for the shed floor",
+  "main": "main/main.js",
+  "author": "Manawa Honey",
+  "homepage": "https://manawahoney.co.nz",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "docxtemplater": "^3.69.3",
+    "pdf-lib": "^1.17.1",
+    "pizzip": "^3.2.0"
+  },
+  "devDependencies": {
+    "electron": "43.1.1",
+    "electron-builder": "^25.1.8",
+    "jsdom": "^31.0.1"
+  },
+  "scripts": {
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "nz.manawahoney.harvestdecs",
+    "productName": "Manawa Honey Harvest Decs",
+    "files": [
+      "main/**/*",
+      "renderer/**/*",
+      "vendor/**/*",
+      "schema.sql",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Office",
+      "maintainer": "Manawa Honey"
+    }
+  }
+}
