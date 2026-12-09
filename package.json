@@ -34,11 +34,16 @@
       "target": [
         "nsis",
         "portable"
-      ]
+      ],
+      "icon": "build-assets/icon.ico"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName} Setup ${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName} Portable ${version}.${ext}"
     },
     "linux": {
       "target": [
@@ -46,7 +51,8 @@
         "deb"
       ],
       "category": "Office",
-      "maintainer": "Manawa Honey"
+      "maintainer": "Manawa Honey",
+      "icon": "build-assets/icon.png"
     }
   }
 }
