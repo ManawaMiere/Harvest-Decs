@@ -29,11 +29,12 @@ jobs:
         run: npm ci
 
       - name: Build Windows installer + portable exe
-        run: npx electron-builder --win nsis portable --x64
+        # --publish never stops electron-builder from trying to publish
+        # to a GitHub Release (it auto-detects CI and attempts this by
+        # default, which fails with no GH_TOKEN set) -- this keeps the
+        # build purely local to the workflow's own artifact upload below.
+        run: npx electron-builder --win nsis portable --x64 --publish never
         env:
-          # electron-builder tries to auto-publish to GitHub Releases
-          # unless told not to -- this keeps the build purely local to
-          # the workflow's own artifact upload below.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
       - name: Upload build artifacts

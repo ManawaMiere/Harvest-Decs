@@ -650,6 +650,33 @@ function summedThreeInOneRowsForExport(rows){
     };
   });
 }
+// Per-tank weighted MGO/DHA/HMF (Current)/(Forecast), for "Drum Combined
+// (summed)" -- mirrors summedThreeInOneRowsForExport's own grouping (by
+// the report's already-filtered rows, not latestForDrum) so these stay in
+// lockstep with the plain "Weighted DHA/MGO/HMF" columns it already
+// produces, just carried through reportMgoCurrent/reportMgoForecast/etc.
+// instead of the raw test value.
+function summedThreeInOneForecastRowsForExport(rows){
+  return groupTestsByTank(rows).map(([tank, tests])=>{
+    const testByDrum = new Map(tests.map(t=>[t.drumId, t]));
+    const drums = [...testByDrum.keys()].map(id=>db.drums.find(d=>d.id===id)).filter(Boolean);
+    const wavg = (getValue)=>weightedAvgForDrums(drums, d=>getValue(testByDrum.get(d.id)));
+    const mgoCurrent = wavg(t=>reportMgoCurrent(t));
+    const mgoForecast = wavg(t=>reportMgoForecast(t));
+    const dhaCurrent = wavg(t=>reportDhaFromProjectedMgo(t, reportMgoCurrent(t)));
+    const dhaForecast = wavg(t=>reportDhaFromProjectedMgo(t, reportMgoForecast(t)));
+    const hmfCurrent = wavg(t=>reportHmfCurrent(t));
+    const hmfForecast = wavg(t=>reportHmfForecast(t));
+    const anyBeyondRange = tests.some(t=>reportBeyondValidatedRangeNote(t)!=="");
+    return {
+      "Tank Number": tank,
+      "Weighted MGO (Current)": mgoCurrent!=null?Number(mgoCurrent.toFixed(1)):"", "Weighted Forecast MGO": mgoForecast!=null?Number(mgoForecast.toFixed(1)):"",
+      "Weighted DHA (Current)": dhaCurrent!=null?Number(dhaCurrent.toFixed(1)):"", "Weighted Forecast DHA": dhaForecast!=null?Number(dhaForecast.toFixed(1)):"",
+      "Weighted HMF (Current)": hmfCurrent!=null?Number(hmfCurrent.toFixed(1)):"", "Weighted Forecast HMF": hmfForecast!=null?Number(hmfForecast.toFixed(1)):"",
+      "Forecast Note": anyBeyondRange ? "At least one drum beyond validated range (>12mo)" : "",
+    };
+  });
+}
 // "Drums (summed)" for Pollen -- one row per tank, every floral-type
 // column weighted by net weight the same way.
 const POLLEN_TYPE_FIELDS = ["clover","rewarewa","tawari","willow","manuka","kanuka","rataPohutukawa","tawheroKamahi","quintinia","hinau","pennyRoyal","apaiacae","lotus","rubus","mahoeMelicytus","fiveFinger","gorse","wattle","dandelion","pigeonwood","pittosporum","ranunculus"];
@@ -712,6 +739,56 @@ function latestByDrumMap(rows){
   });
   return map;
 }
+// MGO/DHA/HMF (Current)/(Forecast) for the Drum Combined report -- added
+// 2026-12-09, per Jim flagging that the drumCombined export only showed
+// the raw 3in1 (Test) figures, not the Current/Forecast projections the
+// Blend Honey screens already show. This report has no per-batch made
+// date or forecast-controls widget (it isn't anchored to one blend batch
+// the way Blend Honey's own Current/Forecast boxes are), so "Current" is
+// always "as of today" (computeForecastMgoForTest's own default when no
+// asOfDateStr is given) and "Forecast" uses REPORT_FORECAST_MONTHS -- the
+// same 6-month default blendForecastParamsFor seeds every new batch with
+// -- both at the app's one shared temperature-derived k
+// (getForecastK(getStorageTemperatureC())), same fixed-k convention
+// "Current" uses everywhere else in the app. Also carries the same
+// "beyond validated range" flag (FORECAST_VALIDATED_MONTHS,
+// 08-forecast-models.js) added to the Blend Honey screens the same day.
+const REPORT_FORECAST_MONTHS = 6;
+function reportMgoCurrent(t){
+  if(!t || t.mgo==null || t.dha==null) return null;
+  return computeForecastMgoForTest(t, 0, getForecastK(getStorageTemperatureC()));
+}
+function reportMgoForecast(t){
+  if(!t || t.mgo==null || t.dha==null) return null;
+  return computeForecastMgoForTest(t, REPORT_FORECAST_MONTHS, getForecastK(getStorageTemperatureC()));
+}
+function reportDhaFromProjectedMgo(t, projectedMgo){
+  if(!t || t.mgo==null || t.dha==null || projectedMgo==null) return null;
+  const eff = t.efficiencyPct!=null ? Number(t.efficiencyPct)/100 : 0.15;
+  return eff>0 ? Math.max(0, Number(t.dha) - (projectedMgo-Number(t.mgo))/eff) : Number(t.dha);
+}
+function reportElapsedMonthsToToday(t){
+  return t && t.testDate ? Math.max(0, monthsBetween(t.testDate, new Date().toISOString().slice(0,10))) : 0;
+}
+function reportHmfCurrent(t){
+  if(!t || t.hmf==null) return null;
+  return computeHmfForecastValue(getStorageTemperatureC(), reportElapsedMonthsToToday(t));
+}
+function reportHmfForecast(t){
+  if(!t || t.hmf==null) return null;
+  return computeHmfForecastValue(getStorageTemperatureC(), reportElapsedMonthsToToday(t) + REPORT_FORECAST_MONTHS);
+}
+// True if EITHER Current or Forecast (for this one test) is extrapolated
+// past the 12-month validated window -- a single combined note column
+// rather than 6 separate boolean columns, since a spreadsheet row is
+// already wide enough.
+function reportBeyondValidatedRangeNote(t){
+  if(!t || !t.testDate) return "";
+  const elapsed = reportElapsedMonthsToToday(t);
+  if(isBeyondValidatedForecastRange(elapsed + REPORT_FORECAST_MONTHS)) return "Beyond validated range (>12mo)";
+  if(isBeyondValidatedForecastRange(elapsed)) return "Current beyond validated range (>12mo)";
+  return "";
+}
 function pollenFieldsFor(p){
   return {
     "Clover": p?p.clover:"", "Rewarewa": p?p.rewarewa:"", "Tawari": p?p.tawari:"", "Willow": p?p.willow:"",
@@ -738,11 +815,19 @@ function combinedDrumRowsForExport(drumRows, tutinRows, threeInOneRows, pollenRo
   return drumRows.map(d=>{
     const batch = d.blendBatchId ? db.blendBatches.find(b=>b.id===d.blendBatchId) : null;
     const tutin = tutinByDrum.get(d.id), threeInOne = threeInOneByDrum.get(d.id), pollen = pollenByDrum.get(d.id), other = otherByDrum.get(d.id);
+    const mgoCurrent = reportMgoCurrent(threeInOne), mgoForecast = reportMgoForecast(threeInOne);
+    const dhaCurrent = reportDhaFromProjectedMgo(threeInOne, mgoCurrent), dhaForecast = reportDhaFromProjectedMgo(threeInOne, mgoForecast);
+    const hmfCurrent = reportHmfCurrent(threeInOne), hmfForecast = reportHmfForecast(threeInOne);
     return Object.assign({
       "Tank Number": d.tankNumber, "Drum Number": d.drumNumber, "Net Weight (kg)": d.netWeightKg,
       "Date of Drum": fmtDate(d.dateOfDrum), "BB Batch": batch?batch.batchCode:"",
       "Tutin Test Date": tutin?fmtDate(tutin.testDate):"", "Tutin Result": tutin?tutin.tutinResult:"", "Tutin Pass/Fail": tutin?tutin.tutinPassFail:"",
-      "3in1 Test Date": threeInOne?fmtDate(threeInOne.testDate):"", "DHA": threeInOne?threeInOne.dha:"", "MGO": threeInOne?threeInOne.mgo:"", "HMF": threeInOne?threeInOne.hmf:"", "NPA": threeInOne?threeInOne.npa:"",
+      "3in1 Test Date": threeInOne?fmtDate(threeInOne.testDate):"",
+      "DHA": threeInOne?threeInOne.dha:"", "DHA (Current)": dhaCurrent!=null?Number(dhaCurrent.toFixed(1)):"", "Forecast DHA": dhaForecast!=null?Number(dhaForecast.toFixed(1)):"",
+      "MGO": threeInOne?threeInOne.mgo:"", "MGO (Current)": mgoCurrent!=null?Number(mgoCurrent.toFixed(1)):"", "Forecast MGO": mgoForecast!=null?Number(mgoForecast.toFixed(1)):"",
+      "HMF": threeInOne?threeInOne.hmf:"", "HMF (Current)": hmfCurrent!=null?Number(hmfCurrent.toFixed(1)):"", "Forecast HMF": hmfForecast!=null?Number(hmfForecast.toFixed(1)):"",
+      "NPA": threeInOne?threeInOne.npa:"",
+      "Forecast Note": reportBeyondValidatedRangeNote(threeInOne),
       "Pollen Test Date": pollen?fmtDate(pollen.testDate):"",
     }, pollenFieldsFor(pollen), {
       "Other Test Type": other?other.testType:"", "Other Test Date": other?fmtDate(other.testDate):"",
@@ -760,6 +845,7 @@ function combinedSummedDrumRowsForExport(drumRows, tutinRows, threeInOneRows, po
   const drumSummed = summedDrumRowsForExport(drumRows);
   const tutinByTank = new Map(summedTutinRowsForExport(tutinRows).map(r=>[r["Tank Number"], r]));
   const threeInOneByTank = new Map(summedThreeInOneRowsForExport(threeInOneRows).map(r=>[r["Tank Number"], r]));
+  const threeInOneForecastByTank = new Map(summedThreeInOneForecastRowsForExport(threeInOneRows).map(r=>[r["Tank Number"], r]));
   const pollenByTank = new Map(summedPollenRowsForExport(pollenRows).map(r=>[r["Tank Number"], r]));
 
   const otherTestTypesByTank = new Map();
@@ -784,6 +870,7 @@ function combinedSummedDrumRowsForExport(drumRows, tutinRows, threeInOneRows, po
     const tank = dRow["Tank Number"];
     const tutin = tutinByTank.get(tank) || {};
     const threeInOne = threeInOneByTank.get(tank) || {};
+    const threeInOneForecast = threeInOneForecastByTank.get(tank) || {};
     const pollen = pollenByTank.get(tank) || {};
     const other = otherTestByTank.get(tank) || {};
     const otherTypes = otherTestTypesByTank.has(tank) ? [...otherTestTypesByTank.get(tank)].join(", ") : "";
@@ -791,9 +878,13 @@ function combinedSummedDrumRowsForExport(drumRows, tutinRows, threeInOneRows, po
       "Weighted Tutin Result": tutin["Weighted Tutin Result"] != null ? tutin["Weighted Tutin Result"] : "",
       "Compliance (vs 0.7 mg/kg legal limit)": tutin["Compliance (vs 0.7 mg/kg legal limit)"] || "",
       "Weighted DHA": threeInOne["Weighted DHA"] != null ? threeInOne["Weighted DHA"] : "",
+      "Weighted DHA (Current)": threeInOneForecast["Weighted DHA (Current)"] ?? "", "Weighted Forecast DHA": threeInOneForecast["Weighted Forecast DHA"] ?? "",
       "Weighted MGO": threeInOne["Weighted MGO"] != null ? threeInOne["Weighted MGO"] : "",
+      "Weighted MGO (Current)": threeInOneForecast["Weighted MGO (Current)"] ?? "", "Weighted Forecast MGO": threeInOneForecast["Weighted Forecast MGO"] ?? "",
       "Weighted HMF": threeInOne["Weighted HMF"] != null ? threeInOne["Weighted HMF"] : "",
+      "Weighted HMF (Current)": threeInOneForecast["Weighted HMF (Current)"] ?? "", "Weighted Forecast HMF": threeInOneForecast["Weighted Forecast HMF"] ?? "",
       "Weighted NPA": threeInOne["Weighted NPA"] != null ? threeInOne["Weighted NPA"] : "",
+      "Forecast Note": threeInOneForecast["Forecast Note"] ?? "",
       "Clover": pollen["Clover"] ?? "", "Rewarewa": pollen["Rewarewa"] ?? "", "Tawari": pollen["Tawari"] ?? "", "Willow": pollen["Willow"] ?? "",
       "Manuka": pollen["Manuka"] ?? "", "Kanuka": pollen["Kanuka"] ?? "", "Rata/Pohutukawa": pollen["Rata/Pohutukawa"] ?? "", "Tawhero/Kamahi": pollen["Tawhero/Kamahi"] ?? "",
       "Quintinia": pollen["Quintinia"] ?? "", "Hinau": pollen["Hinau"] ?? "", "PennyRoyal": pollen["PennyRoyal"] ?? "", "Apaiacae": pollen["Apaiacae"] ?? "",
@@ -807,14 +898,14 @@ function combinedSummedDrumRowsForExport(drumRows, tutinRows, threeInOneRows, po
 const DRUM_COMBINED_COLUMNS = [
   "Tank Number","Drum Number","Net Weight (kg)","Date of Drum","BB Batch",
   "Tutin Test Date","Tutin Result","Tutin Pass/Fail",
-  "3in1 Test Date","DHA","MGO","HMF","NPA",
+  "3in1 Test Date","DHA","DHA (Current)","Forecast DHA","MGO","MGO (Current)","Forecast MGO","HMF","HMF (Current)","Forecast HMF","NPA","Forecast Note",
   "Pollen Test Date","Clover","Rewarewa","Tawari","Willow","Manuka","Kanuka","Rata/Pohutukawa","Tawhero/Kamahi","Quintinia","Hinau","PennyRoyal","Apaiacae","Lotus","Rubus","Mahoe Melicytus","Five Finger","Gorse","Wattle","Dandelion","Pigeonwood","Pittosporum","Ranunculus","Unidentified","Non-Nectar Bearing Pollen",
   "Other Test Type","Other Test Date","4-HPLA","2-MBA","2-MAP","3-PLA","MPI Classification","Aerobic Plate Count","C4 Whole Honey","C4 Protein Extract","C4 Difference","C4 %","Glyphosate Panel","Glyphosate","Glufosinate","AMPA",
 ];
 const DRUM_COMBINED_SUMMED_COLUMNS = [
   "Tank Number","Drum Count","Drum Numbers","Total Net Weight (kg)","BB Batches",
   "Weighted Tutin Result","Compliance (vs 0.7 mg/kg legal limit)",
-  "Weighted DHA","Weighted MGO","Weighted HMF","Weighted NPA",
+  "Weighted DHA","Weighted DHA (Current)","Weighted Forecast DHA","Weighted MGO","Weighted MGO (Current)","Weighted Forecast MGO","Weighted HMF","Weighted HMF (Current)","Weighted Forecast HMF","Weighted NPA","Forecast Note",
   "Clover","Rewarewa","Tawari","Willow","Manuka","Kanuka","Rata/Pohutukawa","Tawhero/Kamahi","Quintinia","Hinau","PennyRoyal","Apaiacae","Lotus","Rubus","Mahoe Melicytus","Five Finger","Gorse","Wattle","Dandelion","Pigeonwood","Pittosporum","Ranunculus","Unidentified","Non-Nectar Bearing Pollen",
   "Other Test Type(s)","4-HPLA","2-MBA","2-MAP","3-PLA","Aerobic Plate Count","C4 Whole Honey","C4 Protein Extract","C4 Difference","C4 %","Glyphosate","Glufosinate","AMPA",
 ];

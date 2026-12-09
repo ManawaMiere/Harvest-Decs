@@ -71,6 +71,23 @@ function computeForecastMgoForTest(t, additionalMonths, k, asOfDateStr){
   return currentMgo + (maxMgo-currentMgo)*(1-Math.exp(-k*totalMonths));
 }
 
+// True if ANY contributing drum's elapsed time (its 3in1 Test Date to
+// asOfDateStr, plus additionalMonths) exceeds FORECAST_VALIDATED_MONTHS --
+// i.e. whether the figure this feeds into is extrapolated past the 12
+// real months of lab checkpoints the model was fitted/checked against
+// (see FORECAST_VALIDATED_MONTHS's own comment, 08-forecast-models.js).
+// Only drums that actually contribute an MGO/DHA figure are considered,
+// same "a drum missing the test just doesn't count" convention as every
+// weighted-average helper above.
+function blendForecastBeyondValidatedRange(drums, asOfDateStr, additionalMonths){
+  return drums.some(d=>{
+    const t = latestForDrum(d.id, db.threeInOneTests);
+    if(!t || !t.testDate || t.mgo==null || t.dha==null) return false;
+    const elapsed = Math.max(0, monthsBetween(t.testDate, asOfDateStr)) + Number(additionalMonths||0);
+    return isBeyondValidatedForecastRange(elapsed);
+  });
+}
+
 function computeBlendForecastForDrums(drums, months, k){
   let sumWeighted = 0, sumWeight = 0;
   drums.forEach(d=>{
@@ -370,15 +387,29 @@ function blendDrumExtraColumnsRowHtml(drum, honeyType, asOfDateStr, forecastMont
       ? Math.max(0, monthsBetween(threeInOne.testDate, todayStr)) + Number(forecastMonths||0) : 0;
     const hmfCurrent = (threeInOne && threeInOne.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToAsOf) : null;
     const hmfForecast = (threeInOne && threeInOne.hmf!=null && hasForecastParams) ? computeHmfForecastValue(tempC, elapsedToForecast) : null;
+
+    // Same "beyond validated range" flag as the batch-level metric boxes
+    // (renderBlendMetricBoxesHtml), just per-drum instead of per-batch --
+    // this row is already one specific drum's own test, so there's no
+    // "any drum" check to do, just this drum's own elapsed time. A
+    // compact icon-only marker (no label text) since table cells are
+    // narrow; the tooltip carries the explanation. Shared across all
+    // three metrics' Current/Forecast cells, same as the metric boxes,
+    // since it's the same test's elapsed time driving all of them.
+    const staleTitle = "This drum\u2019s 3-in-1 test is old enough that this figure is extrapolated past the 12 months of real lab data the forecast model was checked against.";
+    const staleIcon = ' <span class="blend-stale-flag-sm" title="'+staleTitle+'">\u26a0</span>';
+    const beyondCurrent = isBeyondValidatedForecastRange(elapsedToAsOf);
+    const beyondForecast = hasForecastParams && isBeyondValidatedForecastRange(elapsedToForecast);
+
     return '<td>'+(threeInOne?fmtNum(threeInOne.mgo):"\u2014")+'</td>'+
-           '<td>'+(mgoCurrent!=null?fmtNum(mgoCurrent):"\u2014")+'</td>'+
-           '<td>'+(mgoForecast!=null?fmtNum(mgoForecast):"\u2014")+'</td>'+
+           '<td>'+(mgoCurrent!=null?fmtNum(mgoCurrent):"\u2014")+(mgoCurrent!=null&&beyondCurrent?staleIcon:'')+'</td>'+
+           '<td>'+(mgoForecast!=null?fmtNum(mgoForecast):"\u2014")+(mgoForecast!=null&&beyondForecast?staleIcon:'')+'</td>'+
            '<td>'+(threeInOne?fmtNum(threeInOne.dha):"\u2014")+'</td>'+
-           '<td>'+(dhaCurrent!=null?fmtNum(dhaCurrent):"\u2014")+'</td>'+
-           '<td>'+(dhaForecast!=null?fmtNum(dhaForecast):"\u2014")+'</td>'+
+           '<td>'+(dhaCurrent!=null?fmtNum(dhaCurrent):"\u2014")+(dhaCurrent!=null&&beyondCurrent?staleIcon:'')+'</td>'+
+           '<td>'+(dhaForecast!=null?fmtNum(dhaForecast):"\u2014")+(dhaForecast!=null&&beyondForecast?staleIcon:'')+'</td>'+
            '<td>'+(threeInOne&&threeInOne.hmf!=null?fmtNum(threeInOne.hmf):"\u2014")+'</td>'+
-           '<td>'+(hmfCurrent!=null?fmtNum(hmfCurrent):"\u2014")+'</td>'+
-           '<td>'+(hmfForecast!=null?fmtNum(hmfForecast):"\u2014")+'</td>'+tutinCell;
+           '<td>'+(hmfCurrent!=null?fmtNum(hmfCurrent):"\u2014")+(hmfCurrent!=null&&beyondCurrent?staleIcon:'')+'</td>'+
+           '<td>'+(hmfForecast!=null?fmtNum(hmfForecast):"\u2014")+(hmfForecast!=null&&beyondForecast?staleIcon:'')+'</td>'+tutinCell;
   }
   if(pollenKey){
     const pt = latestForDrum(drum.id, db.pollenTests);
@@ -988,6 +1019,20 @@ function renderBlendMetricBoxesHtml(agg, honeyType, targetPollenPct, forecastMgo
 
   const dateNote = madeDateKnown ? 'As of '+fmtDate(agg.mgoAsOf) : 'Date unknown \u2014 showing as of today';
   const monthsNote = 'at '+forecastMonths+' month'+(forecastMonths===1?"":"s");
+
+  // Beyond-validated-range flag (see blendForecastBeyondValidatedRange's
+  // own comment above, and FORECAST_VALIDATED_MONTHS in
+  // 08-forecast-models.js): Current is checked to agg.mgoAsOf with 0
+  // additional months (same convention computeBlendAggregateForDrums
+  // itself uses for "Current"); Forecast is checked to today plus the
+  // adjustable forecastMonths, matching how Forecast MGO/DHA/HMF are
+  // actually computed everywhere else in this file. Only relevant for
+  // Manuka -- the other honey types don't have a Test/Current/Forecast
+  // trio at all.
+  const beyondCurrent = isManuka && blendForecastBeyondValidatedRange(agg.drums, agg.mgoAsOf, 0);
+  const beyondForecast = isManuka && blendForecastBeyondValidatedRange(agg.drums, new Date().toISOString().slice(0,10), forecastMonths);
+  const staleFlag = ' <span class="blend-stale-flag" title="At least one drum\u2019s 3-in-1 test is old enough that this figure is extrapolated past the 12 months of real lab data (HB2405/HB2503) the forecast model was checked against \u2014 still the model\u2019s honest output, just beyond where it\u2019s been validated.">\u26a0 beyond validated range</span>';
+
   // One grouped card per metric, holding its Test/Current/Forecast trio
   // as three compact side-by-side stats -- same figures as three separate
   // boxes used to show, but a third of the tile count, so the metrics
@@ -996,8 +1041,8 @@ function renderBlendMetricBoxesHtml(agg, honeyType, targetPollenPct, forecastMgo
     '<div class="blend-metric-group"><div class="blend-metric-group-title"><span>'+label+'</span><span>'+unit+'</span></div>' +
       '<div class="blend-metric-group-stats">' +
         '<div class="blend-metric-stat"><span class="k">Test</span><span class="v">'+fmtNum(testVal)+'</span><span class="target">Raw lab result</span></div>' +
-        '<div class="blend-metric-stat"><span class="k">Current</span><span class="v">'+fmtNum(currentVal)+'</span><span class="target">'+dateNote+'</span></div>' +
-        '<div class="blend-metric-stat"><span class="k">Forecast</span><span class="v">'+fmtNum(forecastVal)+'</span><span class="target">'+monthsNote+'</span></div>' +
+        '<div class="blend-metric-stat"><span class="k">Current</span><span class="v">'+fmtNum(currentVal)+'</span><span class="target">'+dateNote+(beyondCurrent?staleFlag:'')+'</span></div>' +
+        '<div class="blend-metric-stat"><span class="k">Forecast</span><span class="v">'+fmtNum(forecastVal)+'</span><span class="target">'+monthsNote+(beyondForecast?staleFlag:'')+'</span></div>' +
       '</div>' +
     '</div>'
   ) : '';

@@ -145,6 +145,8 @@
   .blend-metric-stat .k{font-size:9.5px;color:var(--text-3);text-transform:uppercase;letter-spacing:.02em;}
   .blend-metric-stat .v{font-size:12.5px;font-family:var(--mono);color:var(--text);white-space:nowrap;}
   .blend-metric-stat .target{font-family:var(--sans);font-size:9.5px;color:var(--text-3);line-height:1.25;}
+  .blend-stale-flag{display:inline-block;color:var(--amber-dark);font-weight:600;cursor:help;white-space:nowrap;}
+  .blend-stale-flag-sm{display:inline-block;color:var(--amber-dark);cursor:help;font-size:11px;}
   @media (max-width:900px){
     .blend-metric-group{grid-column:1/-1;}
     .blend-metric-group-stats{flex-wrap:wrap;}
@@ -456,6 +458,13 @@ if(IS_ELECTRON){
 } else {
   state.selectedPalletId = "Z518012"; // has a nice split-harvest example (8 harvest lines across multiple apiaries)
 }
+
+// Must run after db.allMeta is populated above (and after harvestDeclState's
+// own hardcoded defaults, 08-forecast-models.js, have already been set by
+// script load order) -- overwrites those defaults with whatever Harvest
+// Declaration period/Declarations were actually saved last time. See
+// loadHarvestDeclStateFromMeta's own comment, 07-harvest-declaration.js.
+loadHarvestDeclStateFromMeta();
 
 renderApp();
 

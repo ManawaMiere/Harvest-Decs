@@ -58,6 +58,25 @@ const HMF_FORECAST_TABLE = {
   23: {0:2, 4:7, 8:12, 12:17},
   27: {0:2, 4:14, 8:26, 12:37},
 };
+// Validated time window: the fixed per-temperature k values above (fitted
+// against HB2405/HB2503's real 4/8/12 month checkpoints) and the HMF
+// lookup table just above (same two reports' real checkpoints, also only
+// out to 12 months) are both only ever checked against real lab data up
+// to 12 months. Past that, every Current/Forecast figure is the model
+// continuing its own curve/slope with nothing real to compare it to --
+// added 2026-12-09 after a real batch's MGO Current and Forecast had
+// converged to the same ceiling value and its DHA Current/Forecast had
+// crashed near zero, both a mathematically correct consequence of a 3in1
+// test taken years before the batch, but far outside anything the model
+// was actually validated against. This only flags that condition (see
+// blendForecastBeyondValidatedRange in 04-blend-honey.js) -- it doesn't
+// change or cap the numbers themselves, which stay the model's honest
+// output either way.
+const FORECAST_VALIDATED_MONTHS = 12;
+function isBeyondValidatedForecastRange(totalMonths){
+  return totalMonths!=null && totalMonths > FORECAST_VALIDATED_MONTHS;
+}
+
 function computeHmfForecastValue(tempC, months){
   const table = HMF_FORECAST_TABLE[tempC] || HMF_FORECAST_TABLE[20];
   const checkpoints = [0,4,8,12];
@@ -112,12 +131,21 @@ const TUTIN_STANDARD_OPTIONS = [
   "Option 5 - Low risk demonstrated by targeted testing over time",
 ];
 
-function onHarvestDeclDateField(key, val){ harvestDeclState[key] = val; }
+// All three handlers below now auto-save on every change (see
+// saveHarvestDeclStateField's own comment, 07-harvest-declaration.js) --
+// per Jim's explicit "stores all info every time I use it" request,
+// 2026-12-09. No debounce/"Save" button: these are infrequent field
+// changes (a handful of dates/dropdowns/short text fields per
+// declaration), not per-keystroke-expensive, and the behaviour matches
+// how setStorageTemperatureC and other single-field settings already
+// auto-save immediately elsewhere in this app.
+function onHarvestDeclDateField(key, val){ harvestDeclState[key] = val; saveHarvestDeclStateField(key, val); }
 function onHarvestDeclToggle(key, val){
   harvestDeclState[key] = val;
+  saveHarvestDeclStateField(key, val);
   renderWorkspace();
 }
-function onHarvestDeclField(key, val){ harvestDeclState[key] = val; }
+function onHarvestDeclField(key, val){ harvestDeclState[key] = val; saveHarvestDeclStateField(key, val); }
 
 // Builds one declaration row per Harvest record in range. Product type is
 // always "Honey" (the only product this app tracks); Box Type and Number
