@@ -805,6 +805,7 @@ function renderBlendHoney(){
         (honeyTypeCandidateDrums(type).length>0 ? '<button class="tb-btn" onclick="openBlendAutoSelect(\''+type+'\')">Auto-select drums</button>' : '') +
         '<button class="tb-btn primary" onclick="openNewBlendBatchForm(\''+type+'\')">+ New Batch</button>' +
         (candidates.length>0 ? '<button class="tb-btn" title="Export the drums tagged as candidates for '+type+' to an Excel file" onclick="'+(type==="Manuka"?"exportManukaXlsx()":"exportHoneyTypeCandidatesPollenXlsx('"+type+"')")+'">'+ICONS.download+'Export to Excel</button>' : '') +
+        (db.blendBatches.length>0 ? '<button class="tb-btn" title="Export every Blend Batch (all honey types) into one Excel file" onclick="exportAllBlendBatchesXlsx()">'+ICONS.download+'Export All Batches (Excel)</button>' : '') +
       '</div>') +
       '<div class="blend-content" id="blend-honey-content-scroll">' +
 
@@ -1084,6 +1085,7 @@ function renderBlendBatchCard(batch){
         '<label class="blend-target-edit">Target % <input type="text" value="'+(batch.targetPollenPct==null?"":batch.targetPollenPct)+'" onchange="updateBatchTargetPct(\''+batch.id+'\',this.value)" style="width:56px"></label>' +
         '<button class="tb-btn" onclick="openAddDrumsToBatch(\''+batch.id+'\')">Add Drum(s)</button>' +
         '<button class="tb-btn" onclick="exportBlendBatchCsv(\''+batch.id+'\')">Export CSV</button>' +
+        '<button class="tb-btn" onclick="exportBlendBatchXlsx(\''+batch.id+'\')">'+ICONS.download+'Export Excel</button>' +
         '<button class="tb-btn" style="color:var(--red)" onclick="deleteBlendBatch(\''+batch.id+'\')">Delete batch</button>' +
       '</div>' +
     '</div>' +
