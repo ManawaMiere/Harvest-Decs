@@ -57,7 +57,7 @@ function computeDhaForecastForDrum(threeInOneTest, asOfDateStr){
   const currentMgo = Number(threeInOneTest.mgo);
   const forecastMgo = computeMgoForecastForDrum(threeInOneTest, asOfDateStr);
   if(forecastMgo==null) return currentDha;
-  const eff = Number(threeInOneTest.efficiencyPct!=null ? threeInOneTest.efficiencyPct : 15)/100;
+  const eff = Number(threeInOneTest.efficiencyPct!=null ? threeInOneTest.efficiencyPct : effFromRatio(threeInOneTest.dha, threeInOneTest.mgo))/100;
   if(eff<=0) return currentDha;
   const mgoGained = forecastMgo - currentMgo;
   const dhaConsumed = mgoGained/eff;
@@ -91,7 +91,7 @@ function exportManukaXlsx(){
     const forecastDha = computeDhaForecastForDrum(t, today);
     const forecastNpa = computeNpaFromMgo(forecastMgo);
     const months = t&&t.testDate ? monthsBetween(t.testDate, today) : 0;
-    const forecastHmf = computeHmfForecastValue(tempC, Math.max(0,months));
+    const forecastHmf = computeHmfForecastValue(tempC, Math.max(0,months), t&&t.hmf);
     return {
       "Drum": drum?(drum.drumNumber||drum.id):drumId, "Tank #": drum?drum.tankNumber:"",
       "Original DHA": t&&t.dha!=null?t.dha:"", "Original MGO": t&&t.mgo!=null?t.mgo:"",
@@ -184,7 +184,7 @@ function blendBatchExportData(batch){
     "DHA (Test)": fmtNum(agg.dha), "DHA (Current)": fmtNum(agg.dhaCurrent), "Forecast DHA": fmtNum(batchForecastDha),
     "HMF (Test)": fmtNum(agg.hmf), "HMF (Current)": fmtNum(agg.hmfCurrent), "Forecast HMF": fmtNum(batchForecastHmf),
     "Tutin": fmtNum(agg.tutin,3), "Tutin Pass/Fail": agg.tutinPass==null?"":(agg.tutinPass?"Pass":"Fail"),
-    "Total 3-PLA": fmtNum(agg.mpi3pla), "Total 2-MAP": fmtNum(agg.mpi2map), "Total 2-MBA": fmtNum(agg.mpi2mba), "Total 4-HPLA": fmtNum(agg.mpi4hpla),
+    "3-PLA (weighted)": fmtNum(agg.mpi3pla), "2-MAP (weighted)": fmtNum(agg.mpi2map,2), "2-MBA (weighted)": fmtNum(agg.mpi2mba,2), "4-HPLA (weighted)": fmtNum(agg.mpi4hpla,2),
   };
 
   const drumRows = agg.drums.map(d=>{
@@ -197,7 +197,7 @@ function blendBatchExportData(batch){
       };
     }
     const t = latestForDrum(d.id, db.threeInOneTests);
-    const eff = t && t.efficiencyPct!=null ? Number(t.efficiencyPct)/100 : 0.15;
+    const eff = t && t.efficiencyPct!=null ? Number(t.efficiencyPct)/100 : (t ? effFromRatio(t.dha, t.mgo)/100 : 0.15);
     const drumMgoCurrent = t ? computeForecastMgoForTest(t, 0, fixedK, agg.mgoAsOf) : null;
     const drumForecastMgo = t ? computeForecastMgoForTest(t, fp.months, fp.k) : null;
     const drumDhaCurrent = (t && t.mgo!=null && t.dha!=null && drumMgoCurrent!=null)
@@ -206,8 +206,8 @@ function blendBatchExportData(batch){
       ? (eff>0 ? Math.max(0, Number(t.dha) - (drumForecastMgo-Number(t.mgo))/eff) : Number(t.dha)) : null;
     const elapsedToAsOf = t && t.testDate ? Math.max(0, monthsBetween(t.testDate, agg.mgoAsOf)) : 0;
     const elapsedToForecast = t && t.testDate ? Math.max(0, monthsBetween(t.testDate, todayStr)) + Number(fp.months||0) : 0;
-    const drumHmfCurrent = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToAsOf) : null;
-    const drumHmfForecast = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToForecast) : null;
+    const drumHmfCurrent = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToAsOf, t.hmf) : null;
+    const drumHmfForecast = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToForecast, t.hmf) : null;
     return {
       "Batch Code": batch.batchCode, "Drum Number": d.drumNumber||d.id, "Tank Number": d.tankNumber||"",
       "Net Weight (kg)": d.netWeightKg||0,

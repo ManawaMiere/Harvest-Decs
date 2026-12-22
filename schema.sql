@@ -31,7 +31,7 @@ CREATE TABLE sources (
   deleted_at    TEXT,               -- NULL = active; set = soft-deleted tombstone
   device_id     TEXT                -- which device last wrote this row (nullable, informational only for now)
 );
-CREATE UNIQUE INDEX idx_sources_name_active ON sources(name) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX idx_sources_name_active ON sources(name COLLATE NOCASE) WHERE deleted_at IS NULL;
 
 CREATE TABLE apiary_sites (
   id            TEXT PRIMARY KEY,   -- app-generated UUID
@@ -85,7 +85,7 @@ CREATE TABLE honey_types (
   deleted_at TEXT,
   device_id  TEXT
 );
-CREATE UNIQUE INDEX idx_honey_types_name_active ON honey_types(name) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX idx_honey_types_name_active ON honey_types(name COLLATE NOCASE) WHERE deleted_at IS NULL;
 
 CREATE TABLE blends (
   id         TEXT PRIMARY KEY,
@@ -96,7 +96,7 @@ CREATE TABLE blends (
   deleted_at TEXT,
   device_id  TEXT
 );
-CREATE UNIQUE INDEX idx_blends_name_active ON blends(name) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX idx_blends_name_active ON blends(name COLLATE NOCASE) WHERE deleted_at IS NULL;
 
 CREATE TABLE tanks (
   id         TEXT PRIMARY KEY,
@@ -107,7 +107,7 @@ CREATE TABLE tanks (
   deleted_at TEXT,
   device_id  TEXT
 );
-CREATE UNIQUE INDEX idx_tanks_name_active ON tanks(name) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX idx_tanks_name_active ON tanks(name COLLATE NOCASE) WHERE deleted_at IS NULL;
 
 CREATE TABLE rmp_ids (
   id         TEXT PRIMARY KEY,
@@ -118,7 +118,7 @@ CREATE TABLE rmp_ids (
   deleted_at TEXT,
   device_id  TEXT
 );
-CREATE UNIQUE INDEX idx_rmp_ids_name_active ON rmp_ids(name) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX idx_rmp_ids_name_active ON rmp_ids(name COLLATE NOCASE) WHERE deleted_at IS NULL;
 
 -- pallet_id is a deliberate exception to "UUID everywhere" -- see the note at
 -- the top of this file. It's the physical label already on the pallet, so it
@@ -159,6 +159,19 @@ CREATE TABLE extraction_events (
   boxes_extracted     INTEGER NOT NULL DEFAULT 0 CHECK (boxes_extracted >= 0),
   boxes_not_extracted INTEGER NOT NULL DEFAULT 0 CHECK (boxes_not_extracted >= 0),
   reason_notes        TEXT,
+  -- created_by / creation_authorized_at: who authorized CREATING this
+  -- record, and when -- admin-password gated (see authorizeNewRecord(),
+  -- 09-bb-batch.js). NULL for records created before these columns
+  -- existed, or via a path that bypasses authorization (bulk import).
+  -- Added 2026-12-15 (K2). Deliberately kept separate from created_at
+  -- just below, rather than reusing it: created_at is this row's own
+  -- generic "when was it saved" timestamp (see K2's earlier fix,
+  -- dbCreatedAt/saveSnapshot()); creation_authorized_at is specifically
+  -- "when did the admin approve creating it" -- conflating the two would
+  -- mean two different JS fields (dbCreatedAt and createdAt) racing to
+  -- write the same SQL column, in two different timestamp formats.
+  created_by          TEXT,
+  creation_authorized_at TEXT,
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
   deleted_at          TEXT,
@@ -178,6 +191,10 @@ CREATE TABLE box_weights (
   full_box_weight_kg   REAL NOT NULL CHECK (full_box_weight_kg >= 0),
   wet_box_weight_kg    REAL NOT NULL CHECK (wet_box_weight_kg >= 0),
   net_weight_kg        REAL GENERATED ALWAYS AS (full_box_weight_kg - wet_box_weight_kg) STORED,
+  -- created_by / creation_authorized_at: same admin-authorization stamp as
+  -- extraction_events above -- see that comment. Added 2026-12-15 (K2).
+  created_by           TEXT,
+  creation_authorized_at TEXT,
   created_at           TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at           TEXT NOT NULL DEFAULT (datetime('now')),
   deleted_at           TEXT,
@@ -302,23 +319,46 @@ CREATE TABLE app_meta (
 -- Stock movement / pallet status, computed live from the two child tables.
 -- Filters out soft-deleted rows at every level so a tombstoned harvest line
 -- or extraction session doesn't distort a pallet's live status.
+--
+-- total_boxes_harvested and total_boxes_extracted/not_extracted are each
+-- aggregated in their OWN subquery (h/e below), then lined up side by side
+-- per pallet -- NOT summed over a single harvest_records-join-extraction_events
+-- result set. A harvest line extracted across more than one session joins to
+-- more than one extraction_events row, so summing hr.number_of_boxes directly
+-- over that joined set double-(or more-)counts it once per extraction
+-- session. Fixed 2026-12-15 (K4) -- this view and box_weight_totals below
+-- are also now kept in sync on every existing database via
+-- ensureViews()/db-layer.js, not just created fresh here; see that function's
+-- comment for why neither was reaching upgraded databases before.
 CREATE VIEW pallet_status AS
 SELECT
   p.pallet_id,
-  COALESCE(SUM(hr.number_of_boxes), 0)                              AS total_boxes_harvested,
-  COALESCE(SUM(ee.boxes_extracted), 0)                               AS total_boxes_extracted,
-  COALESCE(SUM(ee.boxes_not_extracted), 0)                           AS total_boxes_not_extracted,
+  COALESCE(h.total_boxes_harvested, 0)        AS total_boxes_harvested,
+  COALESCE(e.total_boxes_extracted, 0)        AS total_boxes_extracted,
+  COALESCE(e.total_boxes_not_extracted, 0)    AS total_boxes_not_extracted,
   CASE
-    WHEN COALESCE(SUM(hr.number_of_boxes), 0) = 0 THEN 'no harvest recorded'
-    WHEN COALESCE(SUM(ee.boxes_extracted), 0) = 0 THEN 'awaiting extraction'
-    WHEN COALESCE(SUM(ee.boxes_extracted), 0) < SUM(hr.number_of_boxes) THEN 'partially extracted'
+    WHEN COALESCE(h.total_boxes_harvested, 0) = 0 THEN 'no harvest recorded'
+    WHEN COALESCE(e.total_boxes_extracted, 0) = 0 THEN 'awaiting extraction'
+    WHEN COALESCE(e.total_boxes_extracted, 0) < COALESCE(h.total_boxes_harvested, 0) THEN 'partially extracted'
     ELSE 'fully extracted'
   END AS status
 FROM pallets p
-LEFT JOIN harvest_records hr ON hr.pallet_id = p.pallet_id AND hr.deleted_at IS NULL
-LEFT JOIN extraction_events ee ON ee.harvest_record_id = hr.id AND ee.deleted_at IS NULL
-WHERE p.deleted_at IS NULL
-GROUP BY p.pallet_id;
+LEFT JOIN (
+  SELECT pallet_id, SUM(number_of_boxes) AS total_boxes_harvested
+  FROM harvest_records
+  WHERE deleted_at IS NULL
+  GROUP BY pallet_id
+) h ON h.pallet_id = p.pallet_id
+LEFT JOIN (
+  SELECT hr.pallet_id,
+         SUM(ee.boxes_extracted)     AS total_boxes_extracted,
+         SUM(ee.boxes_not_extracted) AS total_boxes_not_extracted
+  FROM extraction_events ee
+  JOIN harvest_records hr ON hr.id = ee.harvest_record_id AND hr.deleted_at IS NULL
+  WHERE ee.deleted_at IS NULL
+  GROUP BY hr.pallet_id
+) e ON e.pallet_id = p.pallet_id
+WHERE p.deleted_at IS NULL;
 
 -- Tutin tests (Tank Batch prototype, alongside Drums -- see
 -- 06-features/tank-batch-link.md). One row per Tutin lab test performed
@@ -374,6 +414,7 @@ CREATE TABLE tutin_tests (
 );
 CREATE INDEX idx_tutin_drum   ON tutin_tests(drum_id);
 CREATE INDEX idx_tutin_pallet ON tutin_tests(pallet_id);
+CREATE INDEX idx_tutin_pdf_attachment ON tutin_tests(pdf_attachment_id); -- added 2026-12-15, K6
 
 -- One row per imported PDF, not per test result -- a single lab report
 -- can cover a composite of several tanks (creating several tutin_tests
@@ -404,11 +445,7 @@ CREATE TABLE lab_pdf_attachments (
 -- it), tank_number and test_date are plain auto-filled snapshots (not
 -- live joins) copied from the chosen drum / the PDF's own report date,
 -- and pdf_attachment_id points at the same shared lab_pdf_attachments
--- table Tutin uses. Deliberately does NOT store the storage-forecast
--- data (DHA/MG/NPA/HMF projected at 20/23/27°C over 4/8/12 months) that
--- some 3-in-1 reports also include -- that's a fundamentally different
--- shape of data (a temperature/time grid, not one row per sample) and
--- belongs on its own future tab rather than bolted onto this one.
+-- table Tutin uses.
 CREATE TABLE three_in_one_tests (
   id                TEXT PRIMARY KEY,
   pallet_id         TEXT NOT NULL REFERENCES pallets(pallet_id),
@@ -420,13 +457,36 @@ CREATE TABLE three_in_one_tests (
   dha_mgo_ratio     REAL,  -- DHA:MG ratio as reported by the lab (not recomputed here -- store what the lab actually said)
   npa               REAL,  -- Non-Peroxide Activity, %w/v phenol equivalent
   hmf               REAL,  -- Hydroxymethylfurfural, mg/kg
+  -- forecast_table_json: the lab's OWN storage-forecast grid (DHA/MG/
+  -- DHA:MG/NPA/HMF projected at 20/23/27°C over 4/8/12 months), plus its
+  -- "Maximum MG" ceiling figures, for the minority of 3-in-1 reports that
+  -- include one (ALS NZ / Analytica's "Forecast of DHA, MG, NPA and HMF
+  -- in Honey" report family -- see renderer/js/24-three-in-one-pdf-
+  -- import.js's parseAlsForecastSection()). A temperature/time grid, not
+  -- a single value, so it's kept as one JSON blob rather than a wide set
+  -- of columns -- same "occasional structured data" convention already
+  -- used for honey_type_candidates just below. NULL whenever the source
+  -- report didn't include a forecast section (most 3in1 reports don't).
+  -- This is a read-back/reference copy of what the lab itself said for
+  -- this exact drum -- it does NOT feed the app's own Blend Honey
+  -- Current/Forecast calculations (those still use the shared model in
+  -- 08-forecast-models.js / 04-blend-honey.js, unchanged by this column).
+  forecast_table_json TEXT,
   -- efficiency_pct: what fraction of a sample's DHA is expected to
-  -- convert to MGO over time (ported concept, see renderer/index.html's
-  -- computeBlendForecast() comment for the full model). Defaults to 15
-  -- (%), matching the ~15% average fitted from real lab reports in the
-  -- reference this was ported from. A theoretical ceiling, not a
-  -- guarantee -- some real samples convert faster or slower.
-  efficiency_pct    REAL DEFAULT 15,
+  -- convert to MGO over time (see 04-blend-honey.js's
+  -- computeForecastMgoForTest() comment for the full model). NULL (the
+  -- default) means "auto" -- computed fresh from this row's own DHA:MGO
+  -- ratio every time a forecast is calculated (effFromRatio(),
+  -- 08-forecast-models.js), fitted against 13 real ALS NZ/Analytica
+  -- forecast reports, 2026-12-15. A real number here means the user has
+  -- deliberately overridden that -- same "NULL = auto, set = manual
+  -- override" convention as honey_type_manual_override. Before
+  -- 2026-12-15 this defaulted to a flat 15 (the ~15% average fitted
+  -- from only 2 real lab reports) for every row; existing rows still at
+  -- that literal default were reset to NULL by a one-time repair
+  -- (repairFlatEfficiencyDefault(), main/db-layer.js) so they pick up
+  -- the better per-drum estimate too.
+  efficiency_pct    REAL,
   -- honey_type_candidates: which of the 6 Blend Honey types (Manuka,
   -- Tawari, Rewarewa, Puatane, Kanuka, Rata) this drum's result makes it
   -- a candidate for -- see CREATE TABLE blend_batches below. Stored as a
@@ -437,7 +497,10 @@ CREATE TABLE three_in_one_tests (
   -- an actual batch; it just makes it appear as an option on that type's
   -- Blend Honey sub-tab (see honeyTypeCandidateDrums() in
   -- renderer/index.html).
-  honey_type_candidates TEXT,
+  -- json_valid CHECK added 2026-12-15 (K6, schema review): this column is
+  -- a JSON-stringified array (see comment above) with nothing previously
+  -- stopping a malformed string from landing in it.
+  honey_type_candidates TEXT CHECK (honey_type_candidates IS NULL OR json_valid(honey_type_candidates)),
   -- honey_type_manual_override: TRUE once a person has directly edited
   -- honey_type_candidates via the checkbox UI -- protects that choice
   -- from the bulk auto-classifier (see classifyDrumHoneyType/
@@ -458,6 +521,7 @@ CREATE TABLE three_in_one_tests (
 );
 CREATE INDEX idx_3in1_drum   ON three_in_one_tests(drum_id);
 CREATE INDEX idx_3in1_pallet ON three_in_one_tests(pallet_id);
+CREATE INDEX idx_3in1_pdf_attachment ON three_in_one_tests(pdf_attachment_id); -- added 2026-12-15, K6
 
 -- Pollen tests. Same shape and conventions as tutin_tests / three_in_one
 -- above (drum_id a real FK, tank_number/test_date plain auto-filled
@@ -530,7 +594,7 @@ CREATE TABLE pollen_tests (
   non_nectar_pct        REAL,
   total_pollen_counted  REAL,
   pollen_concentration  REAL,
-  honey_type_candidates TEXT, -- same JSON-array multi-select as three_in_one_tests, see the comment there
+  honey_type_candidates TEXT CHECK (honey_type_candidates IS NULL OR json_valid(honey_type_candidates)), -- same JSON-array multi-select as three_in_one_tests, see the comment there; json_valid CHECK added 2026-12-15 (K6)
   honey_type_manual_override INTEGER DEFAULT 0 CHECK (honey_type_manual_override IN (0,1)), -- same protection flag as three_in_one_tests, see the comment there
   pdf_attachment_id     TEXT REFERENCES lab_pdf_attachments(id) ON DELETE SET NULL,
   notes                 TEXT,
@@ -541,6 +605,7 @@ CREATE TABLE pollen_tests (
 );
 CREATE INDEX idx_pollen_drum   ON pollen_tests(drum_id);
 CREATE INDEX idx_pollen_pallet ON pollen_tests(pallet_id);
+CREATE INDEX idx_pollen_pdf_attachment ON pollen_tests(pdf_attachment_id); -- added 2026-12-15, K6
 
 -- Other Test: a single table covering 5 otherwise-homeless lab test types
 -- (Microbiology, C4 Sugars, Glyphosate, MPI Manuka Attributes, MPI Manuka
@@ -593,6 +658,7 @@ CREATE TABLE other_tests (
 );
 CREATE INDEX idx_other_test_drum   ON other_tests(drum_id);
 CREATE INDEX idx_other_test_pallet ON other_tests(pallet_id);
+CREATE INDEX idx_other_test_pdf_attachment ON other_tests(pdf_attachment_id); -- added 2026-12-15, K6
 
 -- Blend Batch: groups several drums together under one batch code (e.g.
 -- "BB2607M") for the Blend Honey feature -- see 06-features/blend-honey.md.
@@ -670,6 +736,11 @@ CREATE TABLE products (
   deleted_at  TEXT,
   device_id   TEXT
 );
+-- Added 2026-12-15 (K5, schema review) -- every other lookup table
+-- (sources/honey_types/blends/tanks/rmp_ids, above) already has one of
+-- these; products was the one gap, which would let two rows share a name
+-- and silently split a product's jar totals across both.
+CREATE UNIQUE INDEX idx_products_name_active ON products(name COLLATE NOCASE) WHERE deleted_at IS NULL;
 
 -- Blend Batch Jars: how a Blend Batch's honey was actually packaged and
 -- shipped -- the "bottom table" on the BB Batch tab. Belongs to a batch
@@ -704,6 +775,7 @@ CREATE TABLE blend_batch_jars (
   device_id           TEXT
 );
 CREATE INDEX idx_blend_batch_jars_batch ON blend_batch_jars(blend_batch_id);
+CREATE INDEX idx_blend_batch_jars_product ON blend_batch_jars(product_id); -- added 2026-12-15, K6
 
 -- Arbitrary document attachments (PDF, Word, Excel, or any other file
 -- type) linked to a tank number -- and therefore to every drum on that

@@ -83,6 +83,7 @@ function recordChange(amount){
   // can await it; nothing in the app relies on awaiting this today.
   const savePromise = IS_ELECTRON ? persistSnapshot() : undefined;
   renderSyncPill();
+  renderSaveFailBanner();
   return savePromise;
 }
 
@@ -144,6 +145,7 @@ async function performRestore(){
     state.selectedPalletId = db.pallets.length ? db.pallets[0].palletId : null;
     state.activeTab = "dashboard";
     unsavedChangeCount = 0;
+    lastPersistError = null; // a successful restore means the live database is now known-good, same reasoning as the unsavedChangeCount reset above
     renderSyncPill();
     renderApp();
     showToast("Database restored. Your previous data was saved to " + result.safetyBackupPath);
@@ -190,6 +192,7 @@ function persistSnapshot(){
   }).finally(() => {
     saveInFlight = false;
     renderSyncPill();
+    renderSaveFailBanner();
     if(saveQueued){
       saveQueued = false;
       persistSnapshot(); // catch up with whatever changed during the wait; fire-and-forget, same as recordChange's own call
@@ -249,4 +252,31 @@ function renderSyncPill(){
   el.className = syncPillClass();
   el.title = syncPillTitle();
   el.innerHTML = syncPillHtml();
+}
+
+// U4, 2026-12-15: a save failure used to only show a toast (gone after a
+// few seconds) plus the small sync pill in the header -- easy to miss
+// entirely, with no sign anything was wrong anywhere near the form itself,
+// and editing could carry on as if nothing happened. This banner is the
+// extra, hard-to-miss layer: it sits in the page's normal layout right
+// under the header (pushing the tabs/content down, not covering them) and
+// stays up for as long as lastPersistError is set -- i.e. until a save
+// genuinely succeeds, not just until the person notices and keeps typing.
+// renderApp() includes renderSaveFailBannerHtml() in its one-shot innerHTML
+// rebuild (10-render-shell.js); this function is the between-rebuilds
+// patch, called from the exact same spots as renderSyncPill() above so the
+// two always agree.
+function renderSaveFailBannerHtml(){
+  const show = !!lastPersistError;
+  return '<div class="save-fail-banner'+(show?" show":"")+'" id="save-fail-banner">' +
+    'Save failed — your last change hasn\'t been saved to the database. ' + escapeAttr(lastPersistError || "") +
+  '</div>';
+}
+function renderSaveFailBanner(){
+  const el = document.getElementById("save-fail-banner");
+  if(!el) return; // not in the DOM yet -- the next renderApp() picks up the current state anyway
+  el.className = "save-fail-banner" + (lastPersistError ? " show" : "");
+  el.textContent = lastPersistError
+    ? ("Save failed — your last change hasn't been saved to the database. " + lastPersistError)
+    : "";
 }

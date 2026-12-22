@@ -66,7 +66,7 @@ function computeForecastMgoForTest(t, additionalMonths, k, asOfDateStr){
   const today = asOfDateStr || new Date().toISOString().slice(0,10);
   const elapsedMonths = t.testDate ? Math.max(0, monthsBetween(t.testDate, today)) : 0;
   const totalMonths = elapsedMonths + Number(additionalMonths||0);
-  const eff = Number(t.efficiencyPct!=null ? t.efficiencyPct : 15)/100;
+  const eff = Number(t.efficiencyPct!=null ? t.efficiencyPct : effFromRatio(t.dha, t.mgo))/100;
   const maxMgo = currentMgo + eff*Number(t.dha);
   return currentMgo + (maxMgo-currentMgo)*(1-Math.exp(-k*totalMonths));
 }
@@ -121,7 +121,7 @@ function computeBlendDhaForecastForDrums(drums, months, k){
     if(!t || t.mgo==null || t.dha==null) return;
     const forecastMgo = computeForecastMgoForTest(t, months, k);
     if(forecastMgo==null) return;
-    const eff = Number(t.efficiencyPct!=null ? t.efficiencyPct : 15)/100;
+    const eff = Number(t.efficiencyPct!=null ? t.efficiencyPct : effFromRatio(t.dha, t.mgo))/100;
     const dhaVal = eff>0 ? Math.max(0, Number(t.dha) - (forecastMgo-Number(t.mgo))/eff) : Number(t.dha);
     const w = Number(d.netWeightKg||0);
     sumWeighted += w*dhaVal; sumWeight += w;
@@ -147,7 +147,7 @@ function computeBlendHmfForecastForDrums(drums, months){
     const t = latestForDrum(d.id, db.threeInOneTests);
     if(!t || t.hmf==null) return;
     const elapsedToToday = t.testDate ? Math.max(0, monthsBetween(t.testDate, today)) : 0;
-    const val = computeHmfForecastValue(tempC, elapsedToToday + Number(months||0));
+    const val = computeHmfForecastValue(tempC, elapsedToToday + Number(months||0), t.hmf);
     const w = Number(d.netWeightKg||0);
     sumWeighted += w*val; sumWeight += w;
   });
@@ -385,8 +385,8 @@ function blendDrumExtraColumnsRowHtml(drum, honeyType, asOfDateStr, forecastMont
     const todayStr = new Date().toISOString().slice(0,10);
     const elapsedToForecast = (threeInOne && threeInOne.testDate && hasForecastParams)
       ? Math.max(0, monthsBetween(threeInOne.testDate, todayStr)) + Number(forecastMonths||0) : 0;
-    const hmfCurrent = (threeInOne && threeInOne.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToAsOf) : null;
-    const hmfForecast = (threeInOne && threeInOne.hmf!=null && hasForecastParams) ? computeHmfForecastValue(tempC, elapsedToForecast) : null;
+    const hmfCurrent = (threeInOne && threeInOne.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToAsOf, threeInOne.hmf) : null;
+    const hmfForecast = (threeInOne && threeInOne.hmf!=null && hasForecastParams) ? computeHmfForecastValue(tempC, elapsedToForecast, threeInOne.hmf) : null;
 
     // Same "beyond validated range" flag as the batch-level metric boxes
     // (renderBlendMetricBoxesHtml), just per-drum instead of per-batch --
@@ -504,10 +504,11 @@ function honeyTypeTaggedDrums(honeyType){
 // mass formula (see the "To blend bulk drums..." reference doc this
 // feature was built from): Target % = sum(weight_i * value_i) /
 // sum(weight_i). MGO/DHA/HMF/Tutin are weighted averages across member
-// drums' latest 3in1/Tutin results; MPI markers are a plain SUM (not an
-// average) across member drums' latest MPI Manuka Attributes result,
-// matching the "Total 4-HPLA" etc. columns in the legacy reference tool
-// this replaces. A drum missing the relevant test is simply excluded
+// drums' latest 3in1/Tutin results. MPI markers are also a weighted
+// average by kg since 2026-12-16 (K23 -- previously a plain SUM copied
+// from the legacy tool's "Total 4-HPLA" columns), but with an untested
+// drum counted as 0 rather than excluded -- see the MPI block in
+// computeBlendAggregateForDrums. For everything else, a drum missing the relevant test is simply excluded
 // from that particular average's numerator AND denominator, rather than
 // silently treated as a zero, which would drag the average down for no
 // real reason -- an untested drum tells you nothing about MGO, it
@@ -581,7 +582,7 @@ function computeBlendAggregateForDrums(drums, honeyType, targetPollenPct, asOfDa
     if(!t || t.mgo==null || t.dha==null) return null;
     const mCur = computeForecastMgoForTest(t, 0, fixedK, mgoAsOf);
     if(mCur==null) return null;
-    const eff = Number(t.efficiencyPct!=null ? t.efficiencyPct : 15)/100;
+    const eff = Number(t.efficiencyPct!=null ? t.efficiencyPct : effFromRatio(t.dha, t.mgo))/100;
     return eff>0 ? Math.max(0, Number(t.dha) - (mCur-Number(t.mgo))/eff) : Number(t.dha);
   });
 
@@ -593,18 +594,47 @@ function computeBlendAggregateForDrums(drums, honeyType, targetPollenPct, asOfDa
     const t = latestForDrum(d.id, db.threeInOneTests);
     if(!t || t.hmf==null) return null;
     const elapsed = t.testDate ? Math.max(0, monthsBetween(t.testDate, mgoAsOf)) : 0;
-    return computeHmfForecastValue(getStorageTemperatureC(), elapsed);
+    return computeHmfForecastValue(getStorageTemperatureC(), elapsed, t.hmf);
   });
 
-  let mpi3pla=0, mpi2map=0, mpi2mba=0, mpi4hpla=0, mpiDrumCount=0;
+  // MPI Manuka Markers (3-PLA/2'-MAP/2-MBA/4-HPLA) are tested once per
+  // TANK by the lab, not per drum -- confirmed against a real ALS
+  // certificate, 2026-12-16 (report 26-24007): its "Sample ID" column
+  // is the tank number itself ("AOR-0056", "AOR-0080"), never an
+  // individual drum number. The result still has to be attached to one
+  // specific drum in Other Test (the form requires picking a drum), so
+  // a batch drum that isn't the exact drum the result happened to be
+  // entered against used to show 0 here even though its own tank really
+  // was tested. Now falls back to the latest such result from any OTHER
+  // drum sharing the same tank number before giving up. See
+  // known-issues.md K22.
+  //
+  // Batch value = weighted average by drum net kg, the same blend math
+  // as MGO -- changed 2026-12-16 (K23) from a plain SUM. These markers
+  // are concentrations (mg/kg), so blending two drums at 150 gives ~150,
+  // not 300; the old sum overstated a batch against MPI's limits (e.g.
+  // BB2612M2 showed 3-PLA 690 when the blend is ~217). Unlike MGO, an
+  // untested drum counts as 0 here but its kg STAYS in the denominator
+  // (per Jim, matching his blend calculator: "untested drums count as 0
+  // for the MPI markers") -- the cautious reading, since untested honey
+  // dilutes the blend's markers as far as anyone can prove.
+  let mpiSum3pla=0, mpiSum2map=0, mpiSum2mba=0, mpiSum4hpla=0, mpiDrumCount=0;
   drums.forEach(d=>{
-    const rows = db.otherTests.filter(t=>t.drumId===d.id && t.testType==="MPI Manuka Attributes");
+    let rows = db.otherTests.filter(t=>t.drumId===d.id && t.testType==="MPI Manuka Attributes");
+    if(rows.length===0 && d.tankNumber){
+      const tankDrumIds = new Set(db.drums.filter(dd=>dd.tankNumber===d.tankNumber).map(dd=>dd.id));
+      rows = db.otherTests.filter(t=>tankDrumIds.has(t.drumId) && t.testType==="MPI Manuka Attributes");
+    }
     if(rows.length===0) return;
     const latest = rows.reduce((best,r)=> (!best || (r.testDate||"")>(best.testDate||"")) ? r : best, null);
-    mpi3pla += Number(latest.mpi3pla||0); mpi2map += Number(latest.mpi2map||0);
-    mpi2mba += Number(latest.mpi2mba||0); mpi4hpla += Number(latest.mpi4hpla||0);
+    const w = Number(d.netWeightKg||0);
+    mpiSum3pla += w*Number(latest.mpi3pla||0); mpiSum2map += w*Number(latest.mpi2map||0);
+    mpiSum2mba += w*Number(latest.mpi2mba||0); mpiSum4hpla += w*Number(latest.mpi4hpla||0);
     mpiDrumCount++;
   });
+  const mpiAvg = (sum)=> (mpiDrumCount>0 && totalKg>0) ? sum/totalKg : null;
+  const mpi3pla = mpiAvg(mpiSum3pla), mpi2map = mpiAvg(mpiSum2map);
+  const mpi2mba = mpiAvg(mpiSum2mba), mpi4hpla = mpiAvg(mpiSum4hpla);
 
   const pollenPass = (pollenKey && pollenPct!=null && targetPollenPct!=null) ? (pollenPct >= Number(targetPollenPct)) : null;
   const tutinPass = tutin!=null ? (tutin <= 0.7) : null;
@@ -1055,7 +1085,7 @@ function renderBlendMetricBoxesHtml(agg, honeyType, targetPollenPct, forecastMgo
     metricTrio('HMF', 'mg/kg', agg.hmf, agg.hmfCurrent, forecastHmf) +
     '<div class="blend-metric"><span class="k">Tutin</span><span class="v">'+fmtNum(agg.tutin,3)+' mg/kg <span class="target">(legal limit 0.7)</span></span>'+
       '<span class="badge '+(agg.tutinPass===true?"ok":agg.tutinPass===false?"warn":"")+'">'+(agg.tutinPass==null?"No data":agg.tutinPass?"Pass":"Fail")+'</span></div>' +
-    (isManuka ? '<div class="blend-metric"><span class="k">Total 3-PLA / 2\'-MAP / 2-MBA / 4-HPLA</span><span class="v">'+fmtNum(agg.mpi3pla)+' / '+fmtNum(agg.mpi2map)+' / '+fmtNum(agg.mpi2mba)+' / '+fmtNum(agg.mpi4hpla)+' mg/kg ('+agg.mpiDrumCount+' drum'+(agg.mpiDrumCount===1?"":"s")+' tested)</span></div>' : '') +
+    (isManuka ? '<div class="blend-metric"><span class="k">3-PLA / 2\'-MAP / 2-MBA / 4-HPLA (batch, weighted)</span><span class="v">'+fmtNum(agg.mpi3pla)+' / '+fmtNum(agg.mpi2map,2)+' / '+fmtNum(agg.mpi2mba,2)+' / '+fmtNum(agg.mpi4hpla,2)+' mg/kg ('+agg.mpiDrumCount+' drum'+(agg.mpiDrumCount===1?"":"s")+' tested)</span></div>' : '') +
     (isManuka ? '<div class="blend-metric" style="grid-column:1/-1;"><span class="k">Forecast settings</span>'+
       '<div style="display:flex;gap:8px;margin-top:4px;">' +
         '<label style="font-size:10.5px;color:var(--text-3);display:flex;align-items:center;gap:4px;">Months <input type="number" min="0" max="36" step="1" value="'+forecastMonths+'" style="width:44px;" onchange="'+monthsOnchangeExpr+'"></label>' +

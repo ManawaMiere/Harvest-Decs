@@ -504,7 +504,7 @@ function weightRowsForExport(rows){
     const boxesExtracted = e ? Number(e.boxesExtracted||0) : 0;
     return {
       "Pallet": h?h.palletId:"", "Apiary": a? a.siteName+" ("+a.apiaryNumber+")" : "",
-      "Tank #": e?e.tankNumber:"", "Extraction date": e?e.extractionDate:"",
+      "Tank #": e?e.tankNumber:"", "Extraction date": e?fmtDate(e.extractionDate):"",
       "Full weight (kg)": w.fullBoxWeightKg, "Wet weight (kg)": w.wetBoxWeightKg,
       "Net Kg PerBox": Number((w.fullBoxWeightKg-w.wetBoxWeightKg).toFixed(1)),
       "Total Net Weight (Kg)": Number(totalNetWeightForWeightRow(w).toFixed(1)),
@@ -764,7 +764,7 @@ function reportMgoForecast(t){
 }
 function reportDhaFromProjectedMgo(t, projectedMgo){
   if(!t || t.mgo==null || t.dha==null || projectedMgo==null) return null;
-  const eff = t.efficiencyPct!=null ? Number(t.efficiencyPct)/100 : 0.15;
+  const eff = t.efficiencyPct!=null ? Number(t.efficiencyPct)/100 : effFromRatio(t.dha, t.mgo)/100;
   return eff>0 ? Math.max(0, Number(t.dha) - (projectedMgo-Number(t.mgo))/eff) : Number(t.dha);
 }
 function reportElapsedMonthsToToday(t){
@@ -772,11 +772,11 @@ function reportElapsedMonthsToToday(t){
 }
 function reportHmfCurrent(t){
   if(!t || t.hmf==null) return null;
-  return computeHmfForecastValue(getStorageTemperatureC(), reportElapsedMonthsToToday(t));
+  return computeHmfForecastValue(getStorageTemperatureC(), reportElapsedMonthsToToday(t), t.hmf);
 }
 function reportHmfForecast(t){
   if(!t || t.hmf==null) return null;
-  return computeHmfForecastValue(getStorageTemperatureC(), reportElapsedMonthsToToday(t) + REPORT_FORECAST_MONTHS);
+  return computeHmfForecastValue(getStorageTemperatureC(), reportElapsedMonthsToToday(t) + REPORT_FORECAST_MONTHS, t.hmf);
 }
 // True if EITHER Current or Forecast (for this one test) is extrapolated
 // past the 12-month validated window -- a single combined note column

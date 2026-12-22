@@ -16,17 +16,37 @@ function setStorageTemperatureC(tempC){
   renderWorkspace();
 }
 
-// k (the MGO conversion rate constant) fitted directly against two real
-// Analytica/ALS lab forecast reports (HB2405 and HB2503), each giving
-// real DHA/MGO values at 4/8/12 months at all 3 storage temperatures.
-// The app's own existing model (fixed k=0.12 regardless of temperature)
-// was measurably too slow at higher temperatures when checked against
-// this real data (off by up to 4.7 mg/kg at 27C, 8 months) -- these
-// per-temperature values replace that single fixed constant, fitted by
-// least-squares against all 18 real data points across both reports.
-const FORECAST_K_BY_TEMP = { 20: 0.103, 23: 0.160, 27: 0.236 };
+// k (the MGO conversion rate constant), refitted 2026-12-15 against 13
+// real ALS NZ/Analytica lab forecast reports (the original 2026-08
+// version only ever saw 2 of them, HB2405 and HB2503) -- refit together
+// with the new effFromRatio() efficiency model just below, since k and
+// efficiency were originally fitted as a pair and a flat-efficiency k
+// doesn't carry over cleanly to a per-drum efficiency. Across all 117
+// real data points this combination brings mean absolute MGO error down
+// from 10.62 mg/kg (old model: flat 15% efficiency, these k values) to
+// about 1.8-3.2 mg/kg depending on temperature.
+const FORECAST_K_BY_TEMP = { 20: 0.0946, 23: 0.1472, 27: 0.2539 };
 function getForecastK(tempC){
   return FORECAST_K_BY_TEMP[tempC] != null ? FORECAST_K_BY_TEMP[tempC] : FORECAST_K_BY_TEMP[20];
+}
+
+// DHA->MGO efficiency %, as a function of the drum's OWN DHA:MGO ratio
+// at test time -- replaces the old flat 15% assumption, 2026-12-15.
+// Fitted (3-parameter saturating curve, least-squares) against the same
+// 13 real ALS NZ/Analytica forecast reports: true efficiency ranges from
+// about 1% (low ratio, e.g. older/more-converted honey) to about 20%
+// (high ratio), and tracks each report's own ratio almost exactly (max
+// fit error 0.85 percentage points) -- far tighter than a flat 15% or
+// even a simple linear fit (max error 3.87pp). Only ever checked against
+// ratios of about 1.6-8.4 (the real reports' range), so the result is
+// clamped to [0,25] rather than left to run away on an unusual drum
+// outside that range -- the raw formula goes negative for a very low
+// ratio and has no real data to validate an extreme high one.
+function effFromRatio(dha, mgo){
+  if(dha==null || mgo==null || Number(mgo)===0) return 15; // no ratio available -- same old flat default, not a guess either way
+  const ratio = Number(dha)/Number(mgo);
+  const eff = 37.69085713*(1-Math.exp(-0.37176216*ratio)) - 15.96797288;
+  return Math.max(0, Math.min(25, eff));
 }
 
 // NPA from MGO: fitted directly against the same 18 real data points
@@ -45,18 +65,25 @@ function computeNpaFromMgo(mgo){
 }
 
 // HMF over time: confirmed completely independent of a honey's DHA/MGO
-// content -- both real reports show byte-identical HMF forecasts at
-// every matching temperature/time despite very different starting
-// DHA/MGO (40/8 vs 122/30). Real checkpoints at 0/4/8/12 months for each
-// of the 3 benchmark temperatures are used directly via linear
-// interpolation between known points (safest, most faithful to the
-// actual lab data -- no invented curve-fitting where real numbers
-// already exist); months beyond 12 continue the final segment's slope,
-// since no real data exists past that point to interpolate against.
+// content, BUT NOT independent of the drum's own starting HMF -- checked
+// against 13 real ALS NZ/Analytica forecast reports (added 2026-12-15;
+// the original 2-report version of this table only ever saw HB2405 and
+// HB2503, which both happened to start at HMF=2, which is why a fixed
+// absolute curve looked right at the time). Across all 13 reports, the
+// *increase* in HMF from each report's own starting value, at a given
+// temperature/time checkpoint, is nearly identical regardless of that
+// report's starting DHA/MGO/HMF (std dev 0-0.5 mg/kg at every
+// temp/month checkpoint) -- so this table now holds DELTAS (growth
+// above the drum's own 0-month/starting HMF), not absolute values, and
+// computeHmfForecastValue() adds the drum's own tested HMF back on.
+// Real checkpoints at 0/4/8/12 months for each of the 3 benchmark
+// temperatures are used directly via linear interpolation between known
+// points; months beyond 12 continue the final segment's slope, since no
+// real data exists past that point to interpolate against.
 const HMF_FORECAST_TABLE = {
-  20: {0:2, 4:5, 8:7, 12:10},
-  23: {0:2, 4:7, 8:12, 12:17},
-  27: {0:2, 4:14, 8:26, 12:37},
+  20: {0:0, 4:2, 8:5, 12:7},
+  23: {0:0, 4:5, 8:10, 12:15},
+  27: {0:0, 4:12, 8:23, 12:35},
 };
 // Validated time window: the fixed per-temperature k values above (fitted
 // against HB2405/HB2503's real 4/8/12 month checkpoints) and the HMF
@@ -77,21 +104,28 @@ function isBeyondValidatedForecastRange(totalMonths){
   return totalMonths!=null && totalMonths > FORECAST_VALIDATED_MONTHS;
 }
 
-function computeHmfForecastValue(tempC, months){
+// `startingHmf` is the drum's own tested HMF value (t.hmf) -- the table
+// now holds growth deltas (see its own comment above), so every caller
+// must pass the drum's own starting value through. Falls back to the
+// old "assume starting HMF of 0" behaviour only if a caller omits it
+// (shouldn't happen in practice -- every call site already null-checks
+// t.hmf before calling this).
+function computeHmfForecastValue(tempC, months, startingHmf){
   const table = HMF_FORECAST_TABLE[tempC] || HMF_FORECAST_TABLE[20];
+  const base = Number(startingHmf||0);
   const checkpoints = [0,4,8,12];
-  if(months<=0) return table[0];
+  if(months<=0) return base + table[0];
   for(let i=0;i<checkpoints.length-1;i++){
     const a = checkpoints[i], b = checkpoints[i+1];
     if(months>=a && months<=b){
       const frac = (months-a)/(b-a);
-      return table[a] + (table[b]-table[a])*frac;
+      return base + table[a] + (table[b]-table[a])*frac;
     }
   }
   // Beyond 12 months: continue the 8->12 segment's slope rather than
   // flatlining or guessing at a new shape.
   const slope = (table[12]-table[8])/(12-8);
-  return table[12] + slope*(months-12);
+  return base + table[12] + slope*(months-12);
 }
 
 // NZ dd-Mon-yy format, matching every real sample exactly (e.g. "04-Feb-25").

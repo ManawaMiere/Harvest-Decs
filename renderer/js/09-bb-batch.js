@@ -193,7 +193,7 @@ function renderBBBatchDetail(batch){
         '<div class="blend-metric"><span class="k">HMF</span><span class="v">'+fmtNum(agg.hmf)+' mg/kg</span></div>' +
         '<div class="blend-metric"><span class="k">Tutin</span><span class="v">'+fmtNum(agg.tutin,3)+' mg/kg</span>'+
           '<span class="badge '+(agg.tutinPass===true?"ok":agg.tutinPass===false?"warn":"")+'">'+(agg.tutinPass==null?"No data":agg.tutinPass?"Pass":"Fail")+'</span></div>' +
-        '<div class="blend-metric"><span class="k">Total 3-PLA/2-MAP/2-MBA/4-HPLA</span><span class="v">'+fmtNum(agg.mpi3pla)+' / '+fmtNum(agg.mpi2map)+' / '+fmtNum(agg.mpi2mba)+' / '+fmtNum(agg.mpi4hpla)+' mg/kg</span></div>' +
+        '<div class="blend-metric"><span class="k">3-PLA/2-MAP/2-MBA/4-HPLA (batch, weighted)</span><span class="v">'+fmtNum(agg.mpi3pla)+' / '+fmtNum(agg.mpi2map,2)+' / '+fmtNum(agg.mpi2mba,2)+' / '+fmtNum(agg.mpi4hpla,2)+' mg/kg</span></div>' +
       '</div>' +
     '</div>' +
 
@@ -1032,11 +1032,23 @@ const MODULES = {
   threeInOne: {
     label:"3in1", newLabel:"Add 3in1 test",
     // Same drumId -> Tank # auto-fill wiring as Tutin (see onFormInput's
-    // threeInOne/drumId branch). Deliberately does NOT include the
-    // storage-forecast data some 3-in-1 lab reports also provide
-    // (projected DHA/MGO/NPA/HMF at 20/23/27\u00b0C over 4/8/12 months) --
-    // see schema.sql's comment above CREATE TABLE three_in_one_tests for
-    // why that's a different tab's job, not this one's.
+    // threeInOne/drumId branch). A row's forecastTableJson (the lab's own
+    // storage-forecast grid, when its report included one -- see
+    // schema.sql's comment on three_in_one_tests.forecast_table_json) is
+    // imported and stored (24-three-in-one-pdf-import.js); the grid shows
+    // a found/not-found summary column ("forecastTableStatus" cell type,
+    // 14-grid-rendering.js) and a row-actions button opens the full
+    // read-only table (openLabForecastPreview(), 25-tutin-pdf-preview.js)
+    // -- added 2026-12-15. Read-only/reference display only, same as the
+    // column itself: it doesn't feed this tab's own Current/Forecast
+    // calculations either way.
+    //
+    // efficiencyPct: null means "auto" -- computed from this row's own
+    // DHA:MGO ratio (effFromRatio(), 08-forecast-models.js) every time a
+    // forecast is calculated. A real number here means the user has
+    // deliberately overridden that, same "null = auto, set = manual
+    // override" convention as honey_type_manual_override. Changed
+    // 2026-12-15 -- newRow() used to default this to a flat 15.
     columns:[
       {key:"tankNumber",label:"Tank #",type:"readonlyText",width:110,frozen:true},
       {key:"drumId",label:"Drum",type:"drumSelect",width:220,frozen:true},
@@ -1046,9 +1058,10 @@ const MODULES = {
       {key:"dhaMgoRatio",label:"DHA:MG Ratio",type:"number",step:"0.1",width:120},
       {key:"npa",label:"NPA (%w/v phenol eq.)",type:"number",step:"0.1",width:160},
       {key:"hmf",label:"HMF (mg/kg)",type:"number",step:"0.1",width:120},
-      {key:"efficiencyPct",label:"DHA\u2192MGO Efficiency %",type:"number",step:"1",width:170},
+      {key:"efficiencyPct",label:"DHA\u2192MGO Efficiency % (blank = auto)",type:"number",step:"1",width:170},
       {key:"honeyTypeCandidates",label:"Honey Type Candidates",type:"multiSelect",options:ALL_VALID_HONEY_TYPES,width:260},
       {key:"pdfAttachmentId",label:"Lab Report PDF",type:"pdfAttach",width:220},
+      {key:"forecastTableJson",label:"Lab Forecast Table",type:"forecastTableStatus",width:170},
       {key:"notes",label:"Notes",type:"text",width:220},
     ],
     getRows:()=>withDrumPlaceholders(state.selectedTankNumber, threeInOneTestsForTank(state.selectedTankNumber)),
@@ -1066,7 +1079,7 @@ const MODULES = {
       return {
         id:null, palletId: first?first.palletId:EXTERNAL_DRUMS_PALLET_ID, drumId: first?first.id:null, tankNumber: first?first.tankNumber:(state.selectedTankNumber||""),
         testDate: new Date().toISOString().slice(0,10),
-        dha:0, mgo:0, dhaMgoRatio:0, npa:0, hmf:0, efficiencyPct:15, honeyTypeCandidates:"[]", notes:"", pdfAttachmentId:null,
+        dha:0, mgo:0, dhaMgoRatio:0, npa:0, hmf:0, forecastTableJson:null, efficiencyPct:null, honeyTypeCandidates:"[]", notes:"", pdfAttachmentId:null,
       };
     },
     save:(row)=>{

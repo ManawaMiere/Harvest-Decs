@@ -21,6 +21,7 @@ function renderApp(){
   const noSidebarTabs = ["dashboard","blendHoney","harvestDeclaration","bbBatch"];
   el.innerHTML =
     renderHeader() +
+    renderSaveFailBannerHtml() +
     renderTabs() +
     '<div class="body">' +
       (noSidebarTabs.includes(state.activeTab) ? "" :

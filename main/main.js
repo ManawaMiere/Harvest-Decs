@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { openDatabase, loadAll, saveSnapshot, getMeta, setMeta, getAllMeta } = require('./db-layer');
+const { openDatabase, loadAll, saveSnapshot, getMeta, setMeta, getAllMeta, validateBackupFile } = require('./db-layer');
 const { generateHarvestDeclaration } = require('./harvest-declaration');
 const { generateHarvestDeclarationPdf } = require('./harvest-declaration-pdf');
 const { generatePackingSpec } = require('./packing-spec');
@@ -148,15 +148,15 @@ function registerIpcHandlers() {
       if (canceled || !filePaths || !filePaths[0]) return { ok: false, canceled: true };
       const chosenPath = filePaths[0];
 
-      // A basic sanity check -- refuse anything that isn't even a real
-      // SQLite file, rather than silently replacing real data with
-      // garbage and only failing later.
-      const header = Buffer.alloc(16);
-      const fd = fs.openSync(chosenPath, 'r');
-      fs.readSync(fd, header, 0, 16, 0);
-      fs.closeSync(fd);
-      if (header.toString('utf8', 0, 15) !== 'SQLite format 3') {
-        return { ok: false, error: 'That file doesn\'t look like a real database backup.' };
+      // A real check -- not just "is this some SQLite file", but "is this
+      // actually a Harvest Decs database" (has every table this app
+      // expects). Catches a random .db file, a backup from a very
+      // different version of the app, or a half-copied/corrupted file,
+      // before it ever gets the chance to replace real data. (2026-12-15,
+      // K8 -- previously this only checked the file's first 16 bytes.)
+      const check = validateBackupFile(chosenPath);
+      if (!check.ok) {
+        return { ok: false, error: check.reason };
       }
 
       db.close();

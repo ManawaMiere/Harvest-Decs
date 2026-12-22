@@ -44,6 +44,14 @@
   .sync-pill.warn{background:rgba(184,121,31,.18);border-color:rgba(184,121,31,.4);}
   .sync-pill.warn .sync-dot{background:var(--amber);}
   .sync-dot{width:8px;height:8px;background:var(--green);clip-path:polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%);flex-shrink:0;}
+  /* U4, 2026-12-15: a sticky, impossible-to-miss bar for a failed save --
+     unlike the toast (gone after a few seconds) and the sync pill (small,
+     in the corner), this sits in the normal page flow right under the
+     header, pushing everything else down rather than covering it, and
+     stays up for as long as lastPersistError is set (renderSaveFailBanner,
+     02-state.js) -- i.e. until the next save actually succeeds. */
+  .save-fail-banner{display:none;align-items:center;gap:10px;background:var(--red-bg);color:var(--red);border-bottom:1px solid var(--red);padding:10px 18px;font-size:13px;font-weight:600;flex-shrink:0;}
+  .save-fail-banner.show{display:flex;}
   .hdr-spacer{flex:1;}
   .hdr-btn{display:flex;align-items:center;gap:6px;background:transparent;border:1px solid rgba(255,255,255,.16);color:#F4EEE2;border-radius:var(--radius);padding:7px 12px;font-size:12.5px;font-weight:500;}
   .hdr-btn:hover{background:rgba(255,255,255,.08);}

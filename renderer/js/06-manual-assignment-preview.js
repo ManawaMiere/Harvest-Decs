@@ -133,7 +133,7 @@ function exportBlendBatchCsv(batchId){
 
   const batchHeader = isPollenType
     ? ["Batch Code","Honey Type","Target Pollen %","Total KG","Pollen %","Pollen Pass/Fail","Tutin","Tutin Pass/Fail"]
-    : ["Batch Code","Honey Type","Total KG","Pollen Pass/Fail","MGO (Test)","MGO (Current)","Forecast MGO","DHA (Test)","DHA (Current)","Forecast DHA","HMF (Test)","HMF (Current)","Forecast HMF","Tutin","Tutin Pass/Fail","Total 3-PLA","Total 2-MAP","Total 2-MBA","Total 4-HPLA"];
+    : ["Batch Code","Honey Type","Total KG","Pollen Pass/Fail","MGO (Test)","MGO (Current)","Forecast MGO","DHA (Test)","DHA (Current)","Forecast DHA","HMF (Test)","HMF (Current)","Forecast HMF","Tutin","Tutin Pass/Fail","3-PLA (weighted)","2-MAP (weighted)","2-MBA (weighted)","4-HPLA (weighted)"];
   const batchRow = isPollenType
     ? [batch.batchCode, batch.honeyType, batch.targetPollenPct==null?"":batch.targetPollenPct, fmtNum(agg.totalKg),
        agg.pollenKey?fmtNum(agg.pollenPct):"N/A", agg.pollenPass==null?"":(agg.pollenPass?"Pass":"Fail"),
@@ -143,7 +143,7 @@ function exportBlendBatchCsv(batchId){
        fmtNum(agg.dha), fmtNum(agg.dhaCurrent), fmtNum(batchForecastDha),
        fmtNum(agg.hmf), fmtNum(agg.hmfCurrent), fmtNum(batchForecastHmf),
        fmtNum(agg.tutin,3), agg.tutinPass==null?"":(agg.tutinPass?"Pass":"Fail"),
-       fmtNum(agg.mpi3pla), fmtNum(agg.mpi2map), fmtNum(agg.mpi2mba), fmtNum(agg.mpi4hpla)];
+       fmtNum(agg.mpi3pla), fmtNum(agg.mpi2map,2), fmtNum(agg.mpi2mba,2), fmtNum(agg.mpi4hpla,2)];
 
   lines.push(batchHeader.map(csvEscape).join(","));
   lines.push(batchRow.map(csvEscape).join(","));
@@ -180,7 +180,7 @@ function exportBlendBatchCsv(batchId){
       // inverse proportion to MGO's rise); HMF uses its own
       // temperature+elapsed-time model, independent of MGO/DHA.
       const t = latestForDrum(d.id, db.threeInOneTests);
-      const eff = t && t.efficiencyPct!=null ? Number(t.efficiencyPct)/100 : 0.15;
+      const eff = t && t.efficiencyPct!=null ? Number(t.efficiencyPct)/100 : (t ? effFromRatio(t.dha, t.mgo)/100 : 0.15);
       const drumMgoCurrent = t ? computeForecastMgoForTest(t, 0, fixedK, agg.mgoAsOf) : null;
       const drumForecastMgo = t ? computeForecastMgoForTest(t, fp.months, fp.k) : null;
       const drumDhaCurrent = (t && t.mgo!=null && t.dha!=null && drumMgoCurrent!=null)
@@ -189,8 +189,8 @@ function exportBlendBatchCsv(batchId){
         ? (eff>0 ? Math.max(0, Number(t.dha) - (drumForecastMgo-Number(t.mgo))/eff) : Number(t.dha)) : null;
       const elapsedToAsOf = t && t.testDate ? Math.max(0, monthsBetween(t.testDate, agg.mgoAsOf)) : 0;
       const elapsedToForecast = t && t.testDate ? Math.max(0, monthsBetween(t.testDate, todayStr)) + Number(fp.months||0) : 0;
-      const drumHmfCurrent = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToAsOf) : null;
-      const drumHmfForecast = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToForecast) : null;
+      const drumHmfCurrent = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToAsOf, t.hmf) : null;
+      const drumHmfForecast = (t && t.hmf!=null) ? computeHmfForecastValue(tempC, elapsedToForecast, t.hmf) : null;
       lines.push([
         d.drumNumber||d.id, d.tankNumber||"", d.netWeightKg||0,
         t && t.mgo!=null ? fmtNum(t.mgo) : "", drumMgoCurrent!=null ? fmtNum(drumMgoCurrent) : "", drumForecastMgo!=null ? fmtNum(drumForecastMgo) : "",

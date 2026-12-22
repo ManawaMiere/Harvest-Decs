@@ -45,6 +45,7 @@ function renderRow(mod, row, frozenCols, collapsedCols, hasDetail){
       : (mod===MODULES.harvest ? '<button class="icon-btn split" title="Split harvest" onclick="requestSplitHarvest('+jsStr(row.id)+')">'+ICONS.split+'</button>' : '') +
         (row.pdfAttachmentId ? '<button class="icon-btn" title="View lab report PDF" onclick="openTutinPdfPreview('+jsStr(row.pdfAttachmentId)+')">'+ICONS.file+'</button>' : '') +
         (row.pdfAttachmentId ? '<button class="icon-btn" title="Download lab report PDF" onclick="downloadLabPdfAttachmentById('+jsStr(row.pdfAttachmentId)+')">'+ICONS.download+'</button>' : '') +
+        (row.forecastTableJson ? '<button class="icon-btn" title="View lab forecast table" onclick="openLabForecastPreview('+jsStr(row.id)+')">'+ICONS.form+'</button>' : '') +
         '<button class="icon-btn edit" title="Edit in form" onclick="openForm(\''+state.activeTab+'\','+jsStr(row.id)+')">'+ICONS.pencil+'</button>' +
         '<button class="icon-btn danger" title="Delete" onclick="deleteRow(\''+state.activeTab+'\','+jsStr(row.id)+')">'+ICONS.trash+'</button>'
     ) +
@@ -99,6 +100,16 @@ function cellContent(col, row){
     case "pdfAttach": {
       const att = val ? db.labPdfAttachments.find(a=>a.id===val) : null;
       return att ? escapeAttr(att.fileName) : "\u2014";
+    }
+    case "forecastTableStatus": {
+      // val is forecastTableJson (a JSON string or null) -- same
+      // "\u2713 found (lab name)" wording the PDF-import review screen
+      // already uses, so a row's status reads the same whether you're
+      // looking at the import review or the saved grid afterward.
+      if(!val) return "\u2014";
+      let parsed = null;
+      try { parsed = JSON.parse(val); } catch(e) { parsed = null; }
+      return parsed ? escapeAttr("\u2713 found"+(parsed.lab ? " ("+parsed.lab+")" : "")) : "\u2014";
     }
     case "multiSelect": {
       let arr = [];

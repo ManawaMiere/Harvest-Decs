@@ -5,7 +5,12 @@
 // Three real report layouts have been seen for 3in1 (DHA/MGO/NPA/HMF)
 // results, from Analytica/ALS. A fourth, structurally unrelated layout
 // (Hill Laboratories' own "Certificate of Analysis") is handled entirely
-// separately -- see parseHillLabsCertificateText below.
+// separately -- see parseHillLabsCertificateText below. Hill Labs'
+// single-sample certificates can ALSO carry their own Maximum MGO /
+// Forecast Over Time forecast section (added 2026-12-15, real report
+// 3169567 / samples HB2301, HB2302, HB2216, HB2217) -- see
+// parseHillLabsForecastSection, called from within
+// parseHillLabsCertificateText below.
 //
 //  Format A -- "Forecast of DHA, MG, NPA and HMF in Honey": one "Initial
 //  Test Results" row per sample, WITH its own Date Tested and DHA:MG Ratio
@@ -142,9 +147,26 @@ function parseHillLabsCertificateText(rawText){
     return null;
   }
 
-  const sampleNameIdx = [];
-  lines.forEach((l,i)=>{ if(/^Sample Name:?$/i.test(l)) sampleNameIdx.push(i); });
-  if(sampleNameIdx.length === 0) return results; // not a Hill Labs report at all
+  // A "Sample Name:" line's own sample ID(s) can render in EITHER of two
+  // real positions: on the line immediately BEFORE it (this report's
+  // layout puts the label below its own value row -- the only case
+  // originally handled here), OR appended to the SAME line as the label
+  // itself ("Sample Name:    HB2301" -- real report 3169567, Feb 2023
+  // single-sample "Manuka Honey Analysis" template, discovered 2026-12-15
+  // while adding Hill Labs forecast-table capture: this exact real
+  // document previously imported NOTHING at all, not even its existing
+  // MGO/DHA/HMF/NPA values, because the old same-line-only "Sample
+  // Name:" regex never matched it and the before-line fallback read an
+  // unrelated line instead). Both are tried for every match, same-line
+  // first since it's unambiguous when present.
+  const sampleBlocks = []; // {idx, sampleIdsLine}
+  lines.forEach((l,i)=>{
+    const m = l.match(/^Sample Name:?\s*(.*)$/i);
+    if(!m) return;
+    const sameLine = m[1].trim();
+    sampleBlocks.push({idx: i, sampleIdsLine: sameLine || (lines[i-1] || "")});
+  });
+  if(sampleBlocks.length === 0) return results; // not a Hill Labs report at all
 
   const MGO_NAME = /Methylglyoxal|\(MGO\)/i;
   const DHA_NAME = /Dihydroxyacetone|\(DHA\)/i;
@@ -152,12 +174,12 @@ function parseHillLabsCertificateText(rawText){
   const NPA_NAME = /Non Peroxide Activity|\(NPA\)/i;
   const MG_UNIT = /^mg\/kg$/i, NPA_UNIT = /^Equivalent$/i;
 
-  sampleNameIdx.forEach((idx, blockNum) => {
-    const sampleIdsLine = lines[idx-1] || "";
-    const sampleIds = sampleIdsLine.split(/\s+/).filter(Boolean);
+  sampleBlocks.forEach((block, blockNum) => {
+    const idx = block.idx;
+    const sampleIds = block.sampleIdsLine.split(/\s+/).filter(Boolean);
     if(sampleIds.length === 0) return;
 
-    const blockEnd = blockNum+1 < sampleNameIdx.length ? sampleNameIdx[blockNum+1]-1 : lines.length;
+    const blockEnd = blockNum+1 < sampleBlocks.length ? sampleBlocks[blockNum+1].idx-1 : lines.length;
     const blockLines = lines.slice(idx, blockEnd);
 
     const mgoVals = extractRowValues(blockLines, MGO_NAME, [DHA_NAME,HMF_NAME,NPA_NAME], MG_UNIT, sampleIds.length);
@@ -166,6 +188,14 @@ function parseHillLabsCertificateText(rawText){
     const npaVals = extractRowValues(blockLines, NPA_NAME, [MGO_NAME,DHA_NAME,HMF_NAME], NPA_UNIT, sampleIds.length);
 
     if(!mgoVals && !dhaVals && !hmfVals) return; // not a real 3in1 block (e.g. an Aerobic-Count-only block)
+
+    // The Maximum MGO / Forecast Over Time forecast section only ever
+    // appears below a SINGLE-sample "Manuka Honey Analysis" block in
+    // every real report seen so far -- the other (side-by-side,
+    // multi-sample) Hill Labs variant has never been seen with one, so
+    // rather than guess how it would even render across several
+    // samples' columns, it's simply never attempted for those blocks.
+    const forecastTable = sampleIds.length === 1 ? parseHillLabsForecastSection(blockLines) : null;
 
     sampleIds.forEach((tankNumber, i)=>{
       const mgo = mgoVals ? mgoVals[i] : null;
@@ -181,11 +211,144 @@ function parseHillLabsCertificateText(rawText){
           dha&&dha.belowLimit&&"DHA", mgo&&mgo.belowLimit&&"MG",
           npa&&npa.belowLimit&&"NPA", hmf&&hmf.belowLimit&&"HMF",
         ].filter(Boolean),
+        forecastTable: forecastTable || undefined,
       });
     });
   });
 
   return results;
+}
+
+// Reads Hill Labs' own "Maximum MGO" + "Forecast Over Time" forecast
+// section, printed below a single-sample "Manuka Honey Analysis" block
+// (real report 3169567, samples HB2301/HB2302/HB2216/HB2217, added
+// 2026-12-15). Structurally its own thing, not a variant of ALS/
+// Analytica's equivalent section (parseAlsForecastSection above):
+//
+//  - Three fixed temperatures, 20/27/34°C (ALS: 20/23/27°C).
+//  - Five forecast horizons, 4/8/12/18/24 months (ALS: 4/8/12 only).
+//  - No DHA:MG ratio anywhere -- Hill Labs doesn't report it in this
+//    section at all, so dhaMgoRatio is always left null, same convention
+//    as every other "this report doesn't carry this field" case in this
+//    file.
+//  - "Maximum MGO" is one table with all 3 temperatures as columns, same
+//    general shape as ALS's "Maximum MG" -- but "Forecast Over Time" is
+//    THREE SEPARATE sub-tables, one full table per temperature (each
+//    headed "Storage at X °C"), rather than ALS's one table with
+//    temperature column-groups.
+//  - A value can carry a leading "<" (below detection limit, e.g. "<30")
+//    OR a leading ">" (the model's own time horizon was exceeded before
+//    reaching this point, e.g. "> 104" weeks) -- ALS's forecast cells
+//    only ever use "<". Either prefix is stripped to its bare threshold
+//    number, same "drop the flag, keep the number" precedent numToken()
+//    already sets for ALS's forecast cells above (the per-ROW
+//    belowLimitFields tracking is only ever done for the main Initial
+//    Test Results row, never inside a forecast table). The prefix and
+//    its number can render with or without a space between them ("<1"
+//    vs "< 10") -- both are normalized away before splitting on
+//    whitespace.
+function parseHillLabsForecastToken(tok){
+  const prefix = (tok.charAt(0)==="<"||tok.charAt(0)===">") ? tok.charAt(0) : null;
+  const raw = prefix ? tok.slice(1) : tok;
+  const num = Number(raw);
+  return Number.isNaN(num) ? null : num;
+}
+const HILL_FORECAST_NUM = "[<>]?[\\d.]+";
+const HILL_MAXMG_ROW_RES = {
+  weeks: new RegExp("^Storage time to max MGO\\*\\s+weeks\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")"),
+  mgo:   new RegExp("^Maximum MGO\\*\\s+mg/kg\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")"),
+  npa:   new RegExp("^Maximum NPA\\*\\s+% Phenol Equivalent\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")"),
+  dha:   new RegExp("^DHA after this time\\*\\s+mg/kg\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")"),
+  hmf:   new RegExp("^HMF after this time\\*\\s+mg/kg\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")\\s+("+HILL_FORECAST_NUM+")"),
+};
+const HILL_FORECAST_TEMPS = [20,27,34];
+const HILL_FORECAST_MONTHS = [4,8,12,18,24];
+const HILL_OVERTIME_SIX = "(?:"+HILL_FORECAST_NUM+"\\s+){5}"+HILL_FORECAST_NUM; // initial + 5 months = 6 numbers
+const HILL_OVERTIME_ROW_RES = {
+  mgo: new RegExp("^MGO\\*\\s+mg/kg\\s+("+HILL_OVERTIME_SIX+")"),
+  npa: new RegExp("^NPA\\*\\s+% Phenol Equivalent\\s+("+HILL_OVERTIME_SIX+")"),
+  dha: new RegExp("^DHA\\*\\s+mg/kg\\s+("+HILL_OVERTIME_SIX+")"),
+  hmf: new RegExp("^HMF\\*\\s+mg/kg\\s+("+HILL_OVERTIME_SIX+")"),
+};
+
+function parseHillLabsForecastSection(blockLines){
+  // Hill Labs renders a "<"/">" and its number as separate text items
+  // sometimes ("< 10", "> 104") and not others ("<1") -- normalized away
+  // the same way parseHillLabsCertificateText's own tryExtractFromLine
+  // does for "<" alone, just covering both prefixes here.
+  const lines = blockLines.map(l=>l.replace(/([<>])\s+(\d)/g, "$1$2"));
+
+  const maxMgIdx = lines.findIndex(l=>/^Maximum MGO$/i.test(l));
+  const overTimeIdx = lines.findIndex(l=>/^Forecast Over Time$/i.test(l));
+  if(maxMgIdx===-1 && overTimeIdx===-1) return null; // no forecast section in this block at all
+
+  let maxMg = null;
+  if(maxMgIdx!==-1){
+    const sectionEnd = overTimeIdx!==-1 ? overTimeIdx : lines.length;
+    const section = lines.slice(maxMgIdx, sectionEnd);
+    const found = {};
+    Object.keys(HILL_MAXMG_ROW_RES).forEach(key=>{
+      const re = HILL_MAXMG_ROW_RES[key];
+      const line = section.find(l=>re.test(l));
+      if(!line) return;
+      const m = line.match(re);
+      found[key] = [m[1], m[2], m[3]].map(parseHillLabsForecastToken);
+    });
+    if(Object.keys(found).length>0){
+      maxMg = {};
+      HILL_FORECAST_TEMPS.forEach((tempC,i)=>{
+        maxMg[tempC] = {
+          weeksToReach: found.weeks ? found.weeks[i] : null,
+          dha: found.dha ? found.dha[i] : null,
+          mgo: found.mgo ? found.mgo[i] : null,
+          dhaMgoRatio: null, // not reported by Hill Labs in this section
+          npa: found.npa ? found.npa[i] : null,
+          hmf: found.hmf ? found.hmf[i] : null,
+        };
+      });
+    }
+  }
+
+  let overTime = null;
+  if(overTimeIdx!==-1){
+    const stormTempIdx = [];
+    lines.forEach((l,i)=>{ if(/^Storage at \d+\s*°C$/i.test(l)) stormTempIdx.push(i); });
+    const relevantTempIdx = stormTempIdx.filter(i=>i>=overTimeIdx);
+    if(relevantTempIdx.length>0){
+      overTime = {};
+      relevantTempIdx.forEach((tIdx,i)=>{
+        const tempMatch = lines[tIdx].match(/^Storage at (\d+)/i);
+        if(!tempMatch) return;
+        const tempC = Number(tempMatch[1]);
+        const subEnd = i+1<relevantTempIdx.length ? relevantTempIdx[i+1] : lines.length;
+        const sub = lines.slice(tIdx, subEnd);
+        const found = {};
+        Object.keys(HILL_OVERTIME_ROW_RES).forEach(key=>{
+          const re = HILL_OVERTIME_ROW_RES[key];
+          const line = sub.find(l=>re.test(l));
+          if(!line) return;
+          const m = line.match(re);
+          found[key] = m[1].trim().split(/\s+/).map(parseHillLabsForecastToken); // 6 tokens: initial + 4/8/12/18/24 months
+        });
+        if(Object.keys(found).length===0) return;
+        overTime[tempC] = {};
+        HILL_FORECAST_MONTHS.forEach((months,monthIdx)=>{
+          const col = 1 + monthIdx; // column 0 is the shared Initial Value
+          overTime[tempC][months] = {
+            dha: found.dha ? found.dha[col] : null,
+            mgo: found.mgo ? found.mgo[col] : null,
+            dhaMgoRatio: null,
+            npa: found.npa ? found.npa[col] : null,
+            hmf: found.hmf ? found.hmf[col] : null,
+          };
+        });
+      });
+      if(Object.keys(overTime).length===0) overTime = null;
+    }
+  }
+
+  if(!maxMg && !overTime) return null;
+  return {lab: "Hill Labs", modelVersion: null, maxMg, overTime};
 }
 
 
@@ -195,16 +358,143 @@ function parseMaybeBelowLimit(token){
   return {value, belowLimit};
 }
 
+// Reads the "Maximum MG" and "Forecast Over Time" tables that ALS NZ /
+// Analytica's "Forecast of DHA, MG, NPA and HMF in Honey" report family
+// prints below its Initial Test Results row -- the two sections the main
+// row parser below has always deliberately skipped (see this file's own
+// header comment history / schema.sql's three_in_one_tests.
+// forecast_table_json comment for why that's now captured, not dropped).
+// Only ever present on Format A/A2 reports (the ones with a per-row Date
+// Tested) -- Format B's Certificate of Analysis layout, and the
+// structurally unrelated Hill Labs report (parseHillLabsCertificateText),
+// never have this section, so a report without one simply yields null
+// here and the caller leaves forecastTable unset -- same "nothing to
+// find" convention as every other optional field in this file.
+//
+// `sliceLines` is just the lines belonging to ONE sample (from that
+// sample's own Initial Test Results row up to the next sample's row, or
+// end of document) -- real reports seen so far only ever carry one
+// Initial Test Results row per PDF, each followed by exactly one Maximum
+// MG / Forecast Over Time pair, but scoping the search to a slice (rather
+// than the whole document) keeps this correct even if a future report
+// ever did carry more than one sample.
+//
+// Each numeric column can be a "<X" below-detection-limit reading, same
+// convention as the row parser -- the leading "<" is stripped and the
+// numeric threshold stored, same as the Initial Test Results columns do.
+function numToken(tok){ return parseMaybeBelowLimit(tok).value; }
+const FORECAST_NUM = "<?[\\d.]+";
+const MAXMG_ROW_RES = {
+  weeks: new RegExp("^Storage Time \\(weeks\\) required from date tested\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")"),
+  dha:   new RegExp("^DHA \\(mg/kg\\) after this storage time\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")"),
+  mgo:   new RegExp("^Maximum MG \\(mg/kg\\)\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")"),
+  ratio: new RegExp("^Ratio DHA:MG\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")"),
+  npa:   new RegExp("^Maximum NPA \\(%w/v phenol equivalent\\)\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")"),
+  hmf:   new RegExp("^HMF \\(mg/kg\\) after this storage time\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")\\s+("+FORECAST_NUM+")"),
+};
+// Forecast Over Time rows: Initial Value + 3 temps x (4/8/12 months) = 10
+// numbers per compound, in that fixed column order (20\u00b0C's 3 months,
+// then 23\u00b0C's, then 27\u00b0C's).
+const FORECAST_TEN = "(?:"+FORECAST_NUM+"\\s+){9}"+FORECAST_NUM;
+const OVERTIME_ROW_RES = {
+  dha:   new RegExp("^DHA \\(mg/kg\\)\\s+("+FORECAST_TEN+")"),
+  mgo:   new RegExp("^MG \\(mg/kg\\)\\s+("+FORECAST_TEN+")"),
+  ratio: new RegExp("^DHA:MG\\s+("+FORECAST_TEN+")"),
+  npa:   new RegExp("^NPA\\s+("+FORECAST_TEN+")"),
+  hmf:   new RegExp("^HMF \\(mg/kg\\)\\s+("+FORECAST_TEN+")"),
+};
+const FORECAST_TEMPS = [20,23,27];
+const FORECAST_MONTHS = [4,8,12];
+
+function parseAlsForecastSection(sliceLines){
+  const text = sliceLines.join("\n");
+  const maxMgIdx = sliceLines.findIndex(l=>/^Maximum MG$/i.test(l));
+  const overTimeIdx = sliceLines.findIndex(l=>/^Forecast Over Time$/i.test(l));
+  if(maxMgIdx===-1 && overTimeIdx===-1) return null; // no forecast section in this slice at all
+
+  const modelVersionMatch = text.match(/Model Version:\s*(\S.*\S|\S)/);
+  const labMatch = text.match(/model developed by (ALS NZ|Analytica)/i);
+
+  let maxMg = null;
+  if(maxMgIdx!==-1){
+    const sectionEnd = overTimeIdx!==-1 ? overTimeIdx : sliceLines.length;
+    const section = sliceLines.slice(maxMgIdx, sectionEnd);
+    const found = {};
+    Object.keys(MAXMG_ROW_RES).forEach(key=>{
+      const re = MAXMG_ROW_RES[key];
+      const line = section.find(l=>re.test(l));
+      if(!line) return;
+      const m = line.match(re);
+      found[key] = [m[1], m[2], m[3]].map(numToken);
+    });
+    if(Object.keys(found).length>0){
+      maxMg = {};
+      FORECAST_TEMPS.forEach((tempC,i)=>{
+        maxMg[tempC] = {
+          weeksToReach: found.weeks ? found.weeks[i] : null,
+          dha: found.dha ? found.dha[i] : null,
+          mgo: found.mgo ? found.mgo[i] : null,
+          dhaMgoRatio: found.ratio ? found.ratio[i] : null,
+          npa: found.npa ? found.npa[i] : null,
+          hmf: found.hmf ? found.hmf[i] : null,
+        };
+      });
+    }
+  }
+
+  let overTime = null;
+  if(overTimeIdx!==-1){
+    const section = sliceLines.slice(overTimeIdx);
+    const found = {};
+    Object.keys(OVERTIME_ROW_RES).forEach(key=>{
+      const re = OVERTIME_ROW_RES[key];
+      const line = section.find(l=>re.test(l));
+      if(!line) return;
+      const m = line.match(re);
+      found[key] = m[1].trim().split(/\s+/).map(numToken); // 10 tokens: initial + 3x3 months
+    });
+    if(Object.keys(found).length>0){
+      overTime = {};
+      FORECAST_TEMPS.forEach((tempC,tempIdx)=>{
+        overTime[tempC] = {};
+        FORECAST_MONTHS.forEach((months,monthIdx)=>{
+          const col = 1 + tempIdx*3 + monthIdx; // column 0 is the shared Initial Value
+          overTime[tempC][months] = {
+            dha: found.dha ? found.dha[col] : null,
+            mgo: found.mgo ? found.mgo[col] : null,
+            dhaMgoRatio: found.ratio ? found.ratio[col] : null,
+            npa: found.npa ? found.npa[col] : null,
+            hmf: found.hmf ? found.hmf[col] : null,
+          };
+        });
+      });
+    }
+  }
+
+  if(!maxMg && !overTime) return null;
+  return {
+    lab: labMatch ? labMatch[1] : null,
+    modelVersion: modelVersionMatch ? modelVersionMatch[1] : null,
+    maxMg, overTime,
+  };
+}
+
 function parse3in1PdfText(rawText){
   const lines = rawText.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
   const results = [];
-  lines.forEach(line=>{
+  // Format A/A2 matches (the only ones that can carry a forecast
+  // section) record their own line index so the forecast section search
+  // below can be scoped to "this sample's own slice of the document" --
+  // from its row to whichever comes first of the next sample's row or
+  // end of document.
+  const forecastEligible = [];
+  lines.forEach((line, lineIndex)=>{
     const withRatio = line.match(THREE_IN_ONE_ROW_WITH_RATIO_RE);
     if(withRatio){
       const [, labId, tankNumber, dd, mm, yyyy, dhaTok, mgoTok, ratioTok, npaTok, hmfTok] = withRatio;
       const dha = parseMaybeBelowLimit(dhaTok), mgo = parseMaybeBelowLimit(mgoTok),
             ratio = parseMaybeBelowLimit(ratioTok), npa = parseMaybeBelowLimit(npaTok), hmf = parseMaybeBelowLimit(hmfTok);
-      results.push({
+      const row = {
         labId, tankNumber,
         testDate: yyyy+"-"+mm.padStart(2,"0")+"-"+dd.padStart(2,"0"),
         dha: dha.value, mgo: mgo.value, dhaMgoRatio: ratio.value, npa: npa.value, hmf: hmf.value,
@@ -212,7 +502,9 @@ function parse3in1PdfText(rawText){
           dha.belowLimit && "DHA", mgo.belowLimit && "MG", ratio.belowLimit && "Ratio",
           npa.belowLimit && "NPA", hmf.belowLimit && "HMF",
         ].filter(Boolean),
-      });
+      };
+      results.push(row);
+      forecastEligible.push({row, lineIndex});
       return;
     }
     const withDateNoRatio = line.match(THREE_IN_ONE_ROW_WITH_DATE_NO_RATIO_RE);
@@ -220,12 +512,14 @@ function parse3in1PdfText(rawText){
       const [, labId, tankNumber, dd, mm, yyyy, dhaTok, mgoTok, npaTok, hmfTok] = withDateNoRatio;
       const dha = parseMaybeBelowLimit(dhaTok), mgo = parseMaybeBelowLimit(mgoTok),
             npa = parseMaybeBelowLimit(npaTok), hmf = parseMaybeBelowLimit(hmfTok);
-      results.push({
+      const row = {
         labId, tankNumber,
         testDate: yyyy+"-"+mm.padStart(2,"0")+"-"+dd.padStart(2,"0"),
         dha: dha.value, mgo: mgo.value, dhaMgoRatio: null, npa: npa.value, hmf: hmf.value,
         belowLimitFields: [dha.belowLimit && "DHA", mgo.belowLimit && "MG", npa.belowLimit && "NPA", hmf.belowLimit && "HMF"].filter(Boolean),
-      });
+      };
+      results.push(row);
+      forecastEligible.push({row, lineIndex});
       return;
     }
     const noRatio = line.match(THREE_IN_ONE_ROW_NO_RATIO_RE);
@@ -238,8 +532,17 @@ function parse3in1PdfText(rawText){
         dha: dha.value, mgo: mgo.value, dhaMgoRatio: null, npa: npa.value, hmf: hmf.value,
         belowLimitFields: [dha.belowLimit && "DHA", mgo.belowLimit && "MG", npa.belowLimit && "NPA", hmf.belowLimit && "HMF"].filter(Boolean),
       });
+      // Format B (no date, no ratio) never carries a forecast section --
+      // not added to forecastEligible.
     }
   });
+
+  forecastEligible.forEach((entry, i)=>{
+    const sliceEnd = i+1<forecastEligible.length ? forecastEligible[i+1].lineIndex : lines.length;
+    const slice = lines.slice(entry.lineIndex, sliceEnd);
+    entry.row.forecastTable = parseAlsForecastSection(slice);
+  });
+
   return results;
 }
 
@@ -299,6 +602,7 @@ function openThreeInOneImportReview(rows, pdfInfo){
       rowIndex, pdfTankNumber: row.tankNumber,
       dha: row.dha, mgo: row.mgo, dhaMgoRatio: row.dhaMgoRatio, npa: row.npa, hmf: row.hmf, testDate: row.testDate,
       belowLimitFields: row.belowLimitFields || [],
+      forecastTable: row.forecastTable || null,
       tankNumber: matched || null,
     };
   });
@@ -359,6 +663,12 @@ function confirmThreeInOneImport(){
       // ratio (if any) is already on file, and a new row keeps newRow()'s
       // own default (0) rather than a fabricated value.
       if(pick.dhaMgoRatio != null) rowData.dhaMgoRatio = pick.dhaMgoRatio;
+      // Same "only write it when the report actually had one" rule as
+      // the ratio above -- a replace on a report with no forecast
+      // section (e.g. a plain Certificate of Analysis re-test) leaves
+      // whatever forecast table is already on file untouched rather than
+      // clobbering it with null.
+      if(pick.forecastTable) rowData.forecastTableJson = JSON.stringify(pick.forecastTable);
       MODULES.threeInOne.save(rowData);
       if(replaceId) replaced++; else imported++;
     });
@@ -391,7 +701,7 @@ function renderThreeInOneImportModal(){
         '<div class="modal-body">' +
           '<p style="font-size:12.5px;color:var(--text-2);margin:0 0 12px;">Found '+s.picks.length+' tank result'+(s.picks.length===1?"":"s")+' in <strong>'+escapeAttr(s.fileName||"")+'</strong>. Each result is applied to every drum on its tank automatically. Pick the right tank if it wasn\u2019t matched, or skip it \u2014 nothing is saved until you confirm.</p>' +
           '<table class="grid" style="width:100%">' +
-            '<thead><tr><th>Tank (from PDF)</th><th>DHA</th><th>MGO</th><th>Ratio</th><th>NPA</th><th>HMF</th><th>Apply to tank</th><th>Drums affected</th></tr></thead>' +
+            '<thead><tr><th>Tank (from PDF)</th><th>DHA</th><th>MGO</th><th>Ratio</th><th>NPA</th><th>HMF</th><th>Forecast table</th><th>Apply to tank</th><th>Drums affected</th></tr></thead>' +
             '<tbody>' +
               s.picks.map((p,i)=>
                 '<tr><td class="readonly"><span class="cell-pad">'+escapeAttr(p.pdfTankNumber)+'</span></td>' +
@@ -400,6 +710,7 @@ function renderThreeInOneImportModal(){
                 '<td class="readonly"><span class="cell-pad">'+(p.dhaMgoRatio==null?"\u2014":(p.belowLimitFields.includes("Ratio")?"<":"")+p.dhaMgoRatio)+'</span></td>' +
                 '<td class="readonly"><span class="cell-pad">'+(p.belowLimitFields.includes("NPA")?"<":"")+p.npa+'</span></td>' +
                 '<td class="readonly"><span class="cell-pad">'+(p.belowLimitFields.includes("HMF")?"<":"")+p.hmf+' mg/kg</span></td>' +
+                '<td class="readonly"><span class="cell-pad">'+(p.forecastTable?"\u2713 found"+(p.forecastTable.lab?" ("+escapeAttr(p.forecastTable.lab)+")":""):"\u2014")+'</span></td>' +
                 '<td><select onchange="onThreeInOneImportPickChange('+i+',this.value)">'+tankOptions(p.tankNumber)+'</select></td>' +
                 '<td>'+drumsAffectedSummaryHtml(p.tankNumber, threeInOneTestsForDrum)+'</td>' +
                 '</tr>'

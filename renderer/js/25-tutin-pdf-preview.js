@@ -122,6 +122,109 @@ function renderTutinPdfPreviewModal(){
 
 
 
+// Read-only preview of a 3in1 row's captured forecast_table_json -- the
+// lab's own Maximum MG(O) + Forecast Over Time tables, imported by
+// 24-three-in-one-pdf-import.js's parseAlsForecastSection() (ALS
+// NZ/Analytica "Forecast..." reports, added 2026-12-15) or
+// parseHillLabsForecastSection() (Hill Labs' own Certificate of Analysis
+// forecast section, added 2026-12-15). Pure reference display: this never
+// feeds the app's own Current/Forecast calculations (those stay on
+// 08-forecast-models.js / 04-blend-honey.js throughout). Looked up fresh
+// from db.threeInOneTests by row id (same convention as
+// openTutinPdfPreview(attachmentId)) rather than passed as a parsed blob
+// through onclick, so it always reflects the saved row.
+let labForecastPreviewState = null; // {labName, modelVersion, maxMg, overTime} while the modal is open
+
+function openLabForecastPreview(rowId){
+  const t = db.threeInOneTests.find(t=>t.id===rowId);
+  if(!t || !t.forecastTableJson){ showToast("No lab forecast table saved for this row."); return; }
+  let parsed = null;
+  try { parsed = JSON.parse(t.forecastTableJson); } catch(e){ /* fall through to the error toast below */ }
+  if(!parsed){ showToast("That lab forecast table couldn't be read."); return; }
+  labForecastPreviewState = parsed;
+  renderLabForecastPreviewModal();
+}
+function closeLabForecastPreview(){ labForecastPreviewState = null; renderLabForecastPreviewModal(); }
+
+// Temperatures and forecast-horizon months are NOT fixed across labs --
+// ALS NZ/Analytica reports 20/23/27°C at 4/8/12 months, while Hill Labs'
+// own forecast report (added 2026-12-15, see parseHillLabsForecastSection
+// in 24-three-in-one-pdf-import.js) reports 20/27/34°C at 4/8/12/18/24
+// months instead. Both tables below read their temperature/month lists
+// straight from the stored data's own keys rather than assuming either
+// lab's shape, so this same rendering code works for both.
+const LAB_FORECAST_ROW_LABELS = {dha:"DHA (mg/kg)", mgo:"MGO (mg/kg)", dhaMgoRatio:"DHA:MG Ratio", npa:"NPA", hmf:"HMF (mg/kg)"};
+
+function numericKeysSorted(obj){
+  return Object.keys(obj||{}).map(Number).sort((a,b)=>a-b);
+}
+
+function renderLabForecastMaxMgTable(maxMg){
+  if(!maxMg) return '<p style="font-size:12.5px;color:var(--text-3);">No Maximum MG table in this report.</p>';
+  const temps = numericKeysSorted(maxMg);
+  const rowKeys = ["weeksToReach","dha","mgo","dhaMgoRatio","npa","hmf"];
+  const rowLabels = Object.assign({weeksToReach:"Weeks to reach"}, LAB_FORECAST_ROW_LABELS);
+  return '<table style="width:100%;font-size:12.5px;border-collapse:collapse;margin-bottom:16px;">' +
+    '<thead><tr><th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);"></th>' +
+      temps.map(tc=>'<th style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--border);">'+tc+'°C</th>').join('') +
+    '</tr></thead><tbody>' +
+    rowKeys.map(key=>
+      '<tr><td style="padding:6px 8px;border-bottom:1px solid var(--border);">'+rowLabels[key]+'</td>' +
+        temps.map(tc=>{
+          const v = maxMg[tc] ? maxMg[tc][key] : null;
+          return '<td style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--border);">'+(v==null?"—":v)+'</td>';
+        }).join('') +
+      '</tr>'
+    ).join('') +
+    '</tbody></table>';
+}
+
+function renderLabForecastOverTimeTable(overTime){
+  if(!overTime) return '<p style="font-size:12.5px;color:var(--text-3);">No Forecast Over Time table in this report.</p>';
+  const temps = numericKeysSorted(overTime);
+  const months = temps.length ? numericKeysSorted(overTime[temps[0]]) : [];
+  const rowKeys = ["dha","mgo","dhaMgoRatio","npa","hmf"];
+  return '<div style="overflow-x:auto;"><table style="width:100%;font-size:12.5px;border-collapse:collapse;">' +
+    '<thead><tr><th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);"></th>' +
+      temps.map(tc=>'<th colspan="'+months.length+'" style="text-align:center;padding:6px 8px;border-bottom:1px solid var(--border);">'+tc+'°C</th>').join('') +
+    '</tr><tr><th style="padding:0 8px 6px;border-bottom:1px solid var(--border);"></th>' +
+      temps.map(()=>months.map(m=>'<th style="text-align:right;padding:0 8px 6px;border-bottom:1px solid var(--border);font-weight:400;color:var(--text-3);">'+m+'mo</th>').join('')).join('') +
+    '</tr></thead><tbody>' +
+    rowKeys.map(key=>
+      '<tr><td style="padding:6px 8px;border-bottom:1px solid var(--border);">'+LAB_FORECAST_ROW_LABELS[key]+'</td>' +
+        temps.map(tc=>months.map(m=>{
+          const v = (overTime[tc] && overTime[tc][m]) ? overTime[tc][m][key] : null;
+          return '<td style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--border);">'+(v==null?"—":v)+'</td>';
+        }).join('')).join('') +
+      '</tr>'
+    ).join('') +
+    '</tbody></table></div>';
+}
+
+function renderLabForecastPreviewModal(){
+  let el = document.getElementById("lab-forecast-preview-root");
+  if(!labForecastPreviewState){ if(el) el.remove(); return; }
+  if(!el){ el = document.createElement("div"); el.id = "lab-forecast-preview-root"; document.body.appendChild(el); }
+  const s = labForecastPreviewState;
+  const subtitle = [s.lab, s.modelVersion ? "Model "+s.modelVersion : null].filter(Boolean).join(" · ");
+  el.innerHTML =
+    '<div class="modal-overlay" onclick="if(event.target===this) closeLabForecastPreview()">' +
+      '<div class="modal-card" style="max-width:760px" role="dialog" aria-modal="true">' +
+        '<div class="modal-header"><div><h3>Lab forecast table</h3>' +
+          (subtitle ? '<div class="modal-sub">'+escapeAttr(subtitle)+'</div>' : '') +
+          '</div><button class="modal-close" onclick="closeLabForecastPreview()">'+ICONS.close+'</button></div>' +
+        '<div class="modal-body" style="max-height:60vh;overflow-y:auto;padding:0 20px 16px;">' +
+          '<p style="font-size:12px;color:var(--text-3);margin:12px 0;">Exactly as reported by the lab -- this is a reference copy only, and doesn’t feed this app’s own Current/Forecast figures.</p>' +
+          '<h4 style="font-size:12.5px;margin:0 0 8px;">Maximum MG</h4>' +
+          renderLabForecastMaxMgTable(s.maxMg) +
+          '<h4 style="font-size:12.5px;margin:0 0 8px;">Forecast Over Time</h4>' +
+          renderLabForecastOverTimeTable(s.overTime) +
+        '</div>' +
+        '<div class="modal-footer"><div class="tb-spacer"></div><button class="tb-btn primary" onclick="closeLabForecastPreview()">Close</button></div>' +
+      '</div>' +
+    '</div>';
+}
+
 let importResultState = null; // {harvestCount, extractionCount, weightCount, errors:[{sheet,row,message}]}
 let genericImportResultState = null; // {title, counts:[{label,count}], errors:[{row,message}]} -- shared by all newer bulk imports (Drums, Tutin, 3in1, Pollen, Other Test, Blend Batch/Jars)
 
